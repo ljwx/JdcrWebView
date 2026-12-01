@@ -27,4 +27,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "JdcrWebView"
 include(":app")
-include(":jdcrwebview")
+include(":jdcrhybrid")
