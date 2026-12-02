@@ -1,6 +1,7 @@
 plugins {
-    alias(libs.plugins.android.library)
-    alias(libs.plugins.kotlin.android)
+    alias(jdcr.plugins.android.library)
+    alias(jdcr.plugins.kotlin.android)
+    `maven-publish`
 }
 
 android {
@@ -34,9 +35,24 @@ android {
 
 dependencies {
     api(libs.androidx.lifecycle.runtime.ktx)
-    api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.6.4")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.6.4")
+    api(jdcr.kotlinx.coroutines.core)
+    implementation(jdcr.kotlinx.coroutines.android)
     implementation("androidx.webkit:webkit:1.11.0")
-    api("org.jetbrains.kotlinx:kotlinx-serialization-json:1.3.0")
+    api(jdcr.kotlinx.serialization.json)
     testImplementation(libs.junit)
+}
+
+afterEvaluate {
+    publishing {
+        publications {
+            create<MavenPublication>("release") {
+                from(components["release"]) //release debug
+                // JitPack 会自动填充 groupId 和 version，
+                // 但为了本地测试，你可以保留这些：
+                groupId = "com.github.jdcr"
+                artifactId = "hybrid"
+                version = "1.0.0-SNAPSHOT"
+            }
+        }
+    }
 }
