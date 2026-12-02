@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/demo_root" android:layout_width="match_parent"
+    android:layout_height="match_parent" android:background="#F6F8FA">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent"
+        android:padding="16dp" android:orientation="vertical">
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="搜索页预加载" android:textSize="24sp" android:textStyle="bold"
+            android:textColor="#192D38" />
+        <TextView android:id="@+id/status" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:layout_marginTop="4dp"
+            android:textSize="16sp" android:textColor="#425964" android:accessibilityLiveRegion="polite" />
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="8dp" android:orientation="horizontal">
+            <Button android:id="@+id/primary" android:layout_width="wrap_content"
+                android:layout_height="wrap_content" android:text="打开搜索页" />
+            <Button android:id="@+id/retry" android:layout_width="wrap_content"
+                android:layout_height="wrap_content" android:visibility="gone" />
+        </LinearLayout>
+        <FrameLayout android:id="@+id/search_container" android:layout_width="match_parent"
+            android:layout_height="0dp" android:layout_weight="1" android:visibility="gone" />
+    </LinearLayout>
+</FrameLayout>

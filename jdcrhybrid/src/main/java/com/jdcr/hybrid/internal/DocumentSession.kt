@@ -4,7 +4,9 @@ import com.jdcr.hybrid.HostLease
 import com.jdcr.hybrid.Hybrid
 import com.jdcr.hybrid.HybridPlugin
 import com.jdcr.hybrid.Transport
+import com.jdcr.hybrid.WebEngine
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -21,12 +23,13 @@ import kotlinx.serialization.json.JsonObject
 internal class DocumentSession(
     private val environment: Hybrid.Environment,
     val request: Hybrid.PageRequest,
-    private val transport: Transport,
+    private val transport: Transport?,
     private val currentHost: () -> HostLease?
 ) {
     val handle = Hybrid.Document(request.copy(allowedMethods = request.allowedMethods.toSet()), environment.uiDispatcher)
     private val job = SupervisorJob()
     private val scope = CoroutineScope(job + environment.uiDispatcher)
+    private val pageFinished = if (transport == null) CompletableDeferred<Unit>(job) else null
     private val plugins = mutableListOf<HybridPlugin>()
     private val methods = mutableMapOf<String, HybridPlugin>()
     private var ready = false
@@ -37,6 +40,7 @@ internal class DocumentSession(
     val isReady: Boolean get() = ready && !closed && failure == null
 
     fun bind(factories: List<() -> HybridPlugin>, checkActive: () -> Unit) {
+        val bridge = transport ?: return
         factories.forEach { factory ->
             val plugin = factory()
             plugins += plugin
@@ -46,18 +50,27 @@ internal class DocumentSession(
             }
             checkActive()
         }
-        transport.bind(::invokeNative)
+        bridge.bind(::invokeNative)
         checkActive()
     }
 
-    fun startHandshake(onReady: () -> Unit, onFailure: (Exception) -> Unit) {
+    fun load(engine: WebEngine, onFailure: (String) -> Unit) {
+        val signal = pageFinished
+        if (signal == null) {
+            engine.load(request.url, onFailure)
+        } else {
+            engine.load(request.url, onPageFinished = { signal.complete(Unit) }, onFailure = onFailure)
+        }
+    }
+
+    fun awaitStartup(onReady: () -> Unit, onFailure: (Exception) -> Unit) {
         scope.launch {
             try {
-                val handshakeCompleted = withTimeoutOrNull(request.startupTimeoutMs) {
-                    transport.awaitReady()
+                val completed = withTimeoutOrNull(request.startupTimeoutMs) {
+                    if (transport != null) transport.awaitReady() else checkNotNull(pageFinished).await()
                     true
                 } == true
-                check(handshakeCompleted) { "STARTUP_TIMEOUT" }
+                check(completed) { "STARTUP_TIMEOUT" }
                 checkOpen()
                 ready = true
                 onReady()
@@ -74,7 +87,8 @@ internal class DocumentSession(
         timeoutMs: Long
     ): JsonElement {
         require(method.isNotBlank()) { "EMPTY_METHOD" }
-        return withLease(owner, timeoutMs) { transport.call(method, arguments) }
+        val bridge = checkNotNull(transport) { "JS_BRIDGE_DISABLED" }
+        return withLease(owner, timeoutMs) { bridge.call(method, arguments) }
     }
 
     suspend fun <T> withLease(owner: HostLease, timeoutMs: Long, block: suspend () -> T): T {
@@ -149,7 +163,7 @@ internal class DocumentSession(
         failure = failure ?: cause
         handle.end(failure ?: cause)
         job.cancel()
-        environment.cleanup { transport.close() }
+        environment.cleanup { transport?.close() }
         plugins.asReversed().forEach { environment.cleanup { it.close() } }
         plugins.clear()
         methods.clear()

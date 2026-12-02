@@ -1,4 +1,4 @@
-package com.jdcr.jdcrwebview
+package com.jdcr.hybrid
 
 import org.junit.Test
 

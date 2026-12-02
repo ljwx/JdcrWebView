@@ -1,4 +1,4 @@
-package com.jdcr.jdcrwebview
+package com.jdcr.hybrid
 
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.ext.junit.runners.AndroidJUnit4

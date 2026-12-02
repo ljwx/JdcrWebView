@@ -36,22 +36,24 @@ class Hybrid(
         }
     }
 
-    /** Policy and bootstrap deadline for one main document. */
+    /** With the bridge enabled, readiness means a JS handshake; otherwise it means main-document load. */
     data class PageRequest(
         val url: String,
         val allowedMethods: Set<String> = emptySet(),
-        val startupTimeoutMs: Long = 20_000
+        val startupTimeoutMs: Long = 20_000,
+        val bridgeEnabled: Boolean = true
     ) {
         init {
             require(url.isNotBlank()) { "EMPTY_URL" }
             require(startupTimeoutMs > 0) { "INVALID_STARTUP_TIMEOUT" }
+            require(bridgeEnabled || allowedMethods.isEmpty()) { "METHODS_REQUIRE_JS_BRIDGE" }
         }
     }
 
     /** The engine lives until Hybrid closes. Each transport belongs to one navigation. */
     data class Backend(
         val engine: WebEngine,
-        val createTransport: (PageRequest) -> Transport
+        val createTransport: ((PageRequest) -> Transport)? = null
     )
 
     /** A specific load. Its readiness never changes to another document's readiness. */
@@ -113,7 +115,7 @@ class Hybrid(
     fun load(request: PageRequest): Document = edit { startDocument(validate(request)) }.handle
 
     /**
-     * Starts or joins the current request and waits for its JS handshake.
+     * Starts or joins the current request and waits for its configured readiness signal.
      * The supplied timeout limits this waiter. PageRequest controls the shared startup deadline.
      */
     suspend fun preload(request: PageRequest, timeoutMs: Long = 20_000): Document {
@@ -148,11 +150,14 @@ class Hybrid(
     }
 
     private fun startDocument(request: PageRequest): DocumentSession {
+        val createTransport = if (request.bridgeEnabled) {
+            checkNotNull(backend.createTransport) { "JS_BRIDGE_UNAVAILABLE" }
+        } else null
         retireDocument(IllegalStateException("DOCUMENT_REPLACED"), stopLoading = true)
         checkOpen()
 
         val transport = try {
-            backend.createTransport(request.copy(allowedMethods = request.allowedMethods.toSet()))
+            createTransport?.invoke(request.copy(allowedMethods = request.allowedMethods.toSet()))
         } catch (error: Exception) {
             refreshAfterCleanup()
             throw error
@@ -167,13 +172,13 @@ class Hybrid(
             }
             updateVisibility()
             checkOpen()
-            engine.load(request.url) { reason ->
+            session.load(engine) { reason ->
                 environment.checkUiThread()
                 failDocument(session, IllegalStateException(reason))
             }
             checkOpen()
             if (session.failure == null) {
-                session.startHandshake(
+                session.awaitStartup(
                     onReady = ::drainPending,
                     onFailure = { failDocument(session, it) }
                 )

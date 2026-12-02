@@ -13,7 +13,7 @@ import com.jdcr.hybrid.adapter.engine.SystemWebEngine
  */
 class HybridProvider(
     context: Context,
-    allowedOrigins: Set<String>,
+    allowedOrigins: Set<String> = emptySet(),
     private val allowUrl: (String) -> Boolean,
     plugins: List<() -> HybridPlugin> = emptyList(),
     additionalBackends: Map<String, (Hybrid.Environment, Context) -> Hybrid.Backend> = emptyMap()
@@ -45,11 +45,12 @@ class HybridProvider(
     }
 
     private fun createSystemBackend(): Hybrid.Backend {
-        check(WebMessageTransport.isSupported()) {
-            "The installed WebView does not support the reference WebMessage bridge."
-        }
         val engine = SystemWebEngine(environment, applicationContext, allowUrl)
+        if (origins.isEmpty()) return Hybrid.Backend(engine)
         return Hybrid.Backend(engine) {
+            check(WebMessageTransport.isSupported()) {
+                "The installed WebView does not support the reference WebMessage bridge."
+            }
             WebMessageTransport(engine.webView, origins, environment)
         }
     }

@@ -4,7 +4,7 @@ plugins {
 }
 
 android {
-    namespace = "com.jdcr.jdcrwebview"
+    namespace = "com.jdcr.hybrid"
     compileSdk = 35
 
     defaultConfig {
@@ -55,7 +55,6 @@ dependencies {
     androidTestImplementation(libs.androidx.ui.test.junit4)
     debugImplementation(libs.androidx.ui.tooling)
     debugImplementation(libs.androidx.ui.test.manifest)
-
     implementation(project(":jdcrhybrid"))
 
 }

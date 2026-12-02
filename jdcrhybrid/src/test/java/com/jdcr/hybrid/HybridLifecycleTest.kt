@@ -9,6 +9,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -156,6 +157,108 @@ class HybridLifecycleTest {
     }
 
     @Test
+    fun plainPreloadSharesOneNavigationAndWaitsForPageFinished() = verify { f ->
+        val first = async(start = CoroutineStart.UNDISPATCHED) { f.hybrid.preload(plain) }
+        val second = async(start = CoroutineStart.UNDISPATCHED) { f.hybrid.preload(plain) }
+        yield()
+        assertEquals(listOf(plain.url), f.engine.urls)
+        assertFalse(first.isCompleted)
+        assertFalse(second.isCompleted)
+
+        val lease = f.hybrid.attach(FakeHost())
+        assertEquals("JS_BRIDGE_DISABLED", failure { lease.callJs("test", timeoutMs = 200) }.message)
+        f.engine.finishes.single().invoke()
+        assertSame(first.await(), second.await())
+        lease.awaitReady()
+        assertEquals("JS_BRIDGE_DISABLED", failure { lease.callJs("test") }.message)
+        assertEquals(0, f.pluginCreations)
+        assertTrue(f.transports.isEmpty())
+    }
+
+    @Test
+    fun switchingModeAtTheSameUrlReplacesOnlyTheDocument() = verify { f ->
+        f.readyImmediately = false
+        val host = FakeHost()
+        val lease = f.hybrid.attach(host)
+        val first = f.hybrid.load(plain)
+        val oldFinish = f.engine.finishes.single()
+        val oldFailure = f.engine.failures.single()
+
+        val bridged = async(start = CoroutineStart.UNDISPATCHED) { f.hybrid.preload(page) }
+        val transport = f.transports.single()
+        oldFinish()
+        oldFailure("OLD_ERROR")
+        yield()
+        assertFalse(bridged.isCompleted)
+        assertEquals("DOCUMENT_REPLACED", failure { first.awaitReady() }.message)
+        transport.ready.complete(Unit)
+        val bridgedDocument = bridged.await()
+        assertEquals(JsonPrimitive(1), lease.callJs("test"))
+
+        val last = async(start = CoroutineStart.UNDISPATCHED) { f.hybrid.preload(plain) }
+        oldFinish()
+        f.engine.failures[1]("OLD_BRIDGE_ERROR")
+        yield()
+        assertFalse(last.isCompleted)
+        f.engine.finishes.last().invoke()
+        assertNotSame(bridgedDocument, last.await())
+        assertEquals(listOf(page.url, page.url, page.url), f.engine.urls)
+        assertEquals(1, transport.closeCount)
+        assertEquals(1, f.pluginCreations)
+        assertSame(host, f.engine.host)
+        assertTrue(lease.isActive)
+    }
+
+    @Test
+    fun plainPreloadCanRetryAfterAMainDocumentFailure() = verify { f ->
+        val broken = f.hybrid.load(plain)
+        val oldFinish = f.engine.finishes.single()
+        f.engine.failures.single()("DOCUMENT_HTTP_ERROR")
+        assertEquals("DOCUMENT_HTTP_ERROR", failure { broken.awaitReady() }.message)
+
+        val retry = async(start = CoroutineStart.UNDISPATCHED) { f.hybrid.preload(plain) }
+        oldFinish()
+        yield()
+        assertFalse(retry.isCompleted)
+        f.engine.finishes.last().invoke()
+        assertNotSame(broken, retry.await())
+        assertEquals(listOf(plain.url, plain.url), f.engine.urls)
+        assertEquals(0, f.engine.closeCount)
+    }
+
+    @Test
+    fun missingPageFinishedTimesOutAndLateCompletionCannotFinishARetry() = verify { f ->
+        val request = plain.copy(startupTimeoutMs = 80)
+        val timedOut = f.hybrid.load(request)
+        val lateFinish = f.engine.finishes.single()
+        assertEquals("STARTUP_TIMEOUT", failure { timedOut.awaitReady() }.message)
+        val retry = f.hybrid.load(request)
+        lateFinish()
+        val pending = async(start = CoroutineStart.UNDISPATCHED) { retry.awaitReady() }
+        yield()
+        assertFalse(pending.isCompleted)
+        f.engine.finishes.last().invoke()
+        pending.await()
+        assertEquals(listOf(request.url, request.url), f.engine.urls)
+    }
+
+    @Test
+    fun engineOnlyBackendRejectsBridgeBeforeReplacingPlainPage() = verify { f ->
+        val engine = FakeEngine()
+        val hybrid = Hybrid(Hybrid.Environment(f.dispatcher, {}, {}), Hybrid.Backend(engine), { true })
+        try {
+            val existing = hybrid.load(plain)
+            assertEquals("JS_BRIDGE_UNAVAILABLE", failure { hybrid.load(page) }.message)
+            engine.finishes.single().invoke()
+            assertSame(existing, hybrid.preload(plain))
+            assertEquals(listOf(plain.url), engine.urls)
+            assertEquals(0, engine.stopCount)
+        } finally {
+            hybrid.close()
+        }
+    }
+
+    @Test
     fun waiterAndStartupDeadlinesAreIndependentAndFailureCanRetryOnSameEngine() = verify { f ->
         f.readyImmediately = false
         val request = page.copy(startupTimeoutMs = 80)
@@ -245,6 +348,7 @@ class HybridLifecycleTest {
         val engine = FakeEngine()
         val transports = mutableListOf<FakeTransport>()
         var readyImmediately = true
+        var pluginCreations = 0
         var pluginCalls = 0
         val hybrid = Hybrid(
             environment = Hybrid.Environment(dispatcher, {}, {}),
@@ -253,6 +357,7 @@ class HybridLifecycleTest {
             },
             allowUrl = { it.startsWith("https://example.test/") },
             plugins = listOf({
+                pluginCreations++
                 object : HybridPlugin {
                     override val methods = setOf("device")
                     override val requiresHost = false
@@ -286,6 +391,7 @@ class HybridLifecycleTest {
         var detachCount = 0
         val urls = mutableListOf<String>()
         val visibility = mutableListOf<Boolean>()
+        val finishes = mutableListOf<() -> Unit>()
         val failures = mutableListOf<(String) -> Unit>()
         lateinit var invalidate: (String) -> Unit
 
@@ -302,6 +408,11 @@ class HybridLifecycleTest {
         override fun load(url: String, onFailure: (String) -> Unit) {
             urls += url
             failures += onFailure
+        }
+
+        override fun load(url: String, onPageFinished: () -> Unit, onFailure: (String) -> Unit) {
+            finishes += onPageFinished
+            load(url, onFailure)
         }
 
         override fun stopLoading() {
@@ -351,6 +462,7 @@ class HybridLifecycleTest {
 
     private companion object {
         val page = Hybrid.PageRequest("https://example.test/editor")
+        val plain = page.copy(bridgeEnabled = false)
         val help = Hybrid.PageRequest("https://example.test/help")
         val emptyArgs = JsonObject(emptyMap())
     }

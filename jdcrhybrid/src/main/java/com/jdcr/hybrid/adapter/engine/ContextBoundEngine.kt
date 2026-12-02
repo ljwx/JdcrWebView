@@ -65,6 +65,11 @@ abstract class ContextBoundEngine(
         loadNative(url, onFailure)
     }
 
+    final override fun load(url: String, onPageFinished: () -> Unit, onFailure: (String) -> Unit) {
+        checkOpen()
+        loadNative(url, onPageFinished, onFailure)
+    }
+
     final override fun stopLoading() {
         checkOpen()
         stopLoadingNative()
@@ -98,7 +103,14 @@ abstract class ContextBoundEngine(
         environment.cleanup { destroyNative() }
     }
 
-    protected abstract fun loadNative(url: String, onFailure: (String) -> Unit)
+    protected open fun loadNative(url: String, onFailure: (String) -> Unit) {
+        loadNative(url, {}, onFailure)
+    }
+
+    /** Override to support native main-document completion for pages without a JS bridge. */
+    protected open fun loadNative(url: String, onPageFinished: () -> Unit, onFailure: (String) -> Unit) {
+        super<WebEngine>.load(url, onPageFinished, onFailure)
+    }
 
     protected abstract fun stopLoadingNative()
 

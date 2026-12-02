@@ -33,6 +33,7 @@ class SystemWebEngine(
     private class Navigation(
         val url: String,
         val onFailure: (String) -> Unit,
+        var onPageFinished: (() -> Unit)?,
         currentAddress: String
     ) {
         var expectedAddress = currentAddress
@@ -86,6 +87,14 @@ class SystemWebEngine(
     }
 
     override fun loadNative(url: String, onFailure: (String) -> Unit) {
+        startNavigation(url, null, onFailure)
+    }
+
+    override fun loadNative(url: String, onPageFinished: () -> Unit, onFailure: (String) -> Unit) {
+        startNavigation(url, onPageFinished, onFailure)
+    }
+
+    private fun startNavigation(url: String, onPageFinished: (() -> Unit)?, onFailure: (String) -> Unit) {
         require(isAllowed(url)) { "NAVIGATION_DENIED" }
         check(navigation == null) { "STOP_PREVIOUS_LOAD_FIRST" }
 
@@ -95,7 +104,7 @@ class SystemWebEngine(
         val clearFirst = current != null && documentAddress(current) == address &&
             (Uri.parse(current).fragment != null || Uri.parse(url).fragment != null)
         val firstUrl = if (clearFirst) BLANK else url
-        navigation = Navigation(url, onFailure, documentAddress(firstUrl))
+        navigation = Navigation(url, onFailure, onPageFinished, documentAddress(firstUrl))
         webView.loadUrl(firstUrl)
     }
 
@@ -207,7 +216,22 @@ class SystemWebEngine(
 
         override fun onPageFinished(view: WebView, url: String) {
             // The blank interstitial can complete before the view is attached to a window.
-            if (url == BLANK && view.url == BLANK) onMainDocumentCommitted(url)
+            if (url == BLANK) {
+                if (view.url == BLANK) onMainDocumentCommitted(url)
+                return
+            }
+
+            val current = navigation ?: return
+            val finish = current.onPageFinished ?: return
+            val address = documentAddress(url)
+            // A redirect chain can start at the original URL and finish at its allowed target.
+            if (current.startedAddresses.isEmpty() || current.expectedAddress != address ||
+                documentAddress(view.url.orEmpty()) != address
+            ) return
+
+            current.committed = true
+            current.onPageFinished = null
+            finish()
         }
 
         private fun onMainDocumentCommitted(url: String) {
