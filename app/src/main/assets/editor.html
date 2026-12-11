@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>作品编辑器</title>
+
+    <script>
+        // 在页面最早执行的脚本里记下启动时刻。
+        const startedAt = Date.now();
+        const startTick = performance.now();
+    </script>
+
+    <style>
+        * { box-sizing: border-box; }
+
+        body {
+            margin: 0;
+            background: #f3f5f9;
+            color: #20293a;
+            font: 16px/1.5 Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+        }
+
+        main { max-width: 620px; margin: 0 auto; padding: 24px 16px; }
+
+        header { margin-bottom: 16px; }
+
+        h1 { margin: 0; font-size: 23px; }
+
+        .card {
+            margin: 0 0 14px;
+            padding: 20px;
+            background: white;
+            border: 1px solid #e0e5ed;
+            border-radius: 16px;
+            box-shadow: 0 3px 12px rgba(30, 45, 70, .04);
+        }
+
+        .loading-content {
+            display: flex;
+            min-height: 180px;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 12px;
+            color: #425964;
+        }
+
+        .spinner {
+            width: 32px;
+            height: 32px;
+            border: 3px solid #e7edff;
+            border-top-color: #394fa3;
+            border-radius: 50%;
+            animation: spin 800ms linear infinite;
+        }
+
+        @keyframes spin { to { transform: rotate(360deg); } }
+        @media (prefers-reduced-motion: reduce) {
+            .spinner { animation: none; }
+        }
+
+        fieldset { min-width: 0; }
+        label { display: block; margin-bottom: 6px; font-weight: 600; }
+
+        input, textarea {
+            display: block;
+            width: 100%;
+            padding: 12px;
+            border: 1px solid #cbd3df;
+            border-radius: 8px;
+            background: #fcfdff;
+            color: inherit;
+            font: inherit;
+        }
+
+        input { margin-bottom: 18px; }
+        textarea { min-height: 145px; resize: vertical; }
+        input:focus, textarea:focus { outline: 2px solid #657bd4; }
+
+        h2 { margin: 0 0 12px; font-size: 15px; }
+        dl { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 0; }
+        dt { color: #667085; font-size: 13px; }
+        dd { margin: 4px 0 0; font-size: 15px; font-variant-numeric: tabular-nums; }
+    </style>
+</head>
+
+<body>
+<main>
+    <header>
+        <h1>作品编辑器</h1>
+    </header>
+
+    <div id="loading" class="card">
+        <div class="loading-content" role="status">
+            <span class="spinner" aria-hidden="true"></span>
+            <span id="status">正在读取配置…</span>
+        </div>
+    </div>
+
+    <fieldset id="editor" class="card" hidden disabled>
+        <label for="title">作品名称</label>
+        <input id="title" type="text" placeholder="输入作品名称">
+
+        <label for="content">故事正文</label>
+        <textarea id="content" placeholder="从这里开始写故事"></textarea>
+    </fieldset>
+
+    <section class="card">
+        <h2>本次加载</h2>
+        <dl>
+            <div>
+                <dt>网页启动</dt>
+                <dd id="started">—</dd>
+            </div>
+            <div>
+                <dt>编辑就绪</dt>
+                <dd id="ready">—</dd>
+            </div>
+            <div>
+                <dt>实际耗时</dt>
+                <dd id="elapsed">—</dd>
+            </div>
+        </dl>
+    </section>
+</main>
+
+<script>
+    const el = id => document.getElementById(id);
+
+    function waitRandom(min, max) {
+        const ms = min + Math.floor(Math.random() * (max - min + 1));
+        return new Promise(resolve => setTimeout(resolve, ms));
+    }
+
+    function clock(ms) {
+        return new Date(ms).toLocaleTimeString("zh-CN", { hour12: false });
+    }
+
+    async function openEditor() {
+        el("started").textContent = clock(startedAt);
+
+        // 阶段一：模拟等待编辑器配置。
+        await waitRandom(400, 1000);
+
+        // 阶段二：模拟读取作品草稿。
+        el("status").textContent = "正在载入草稿…";
+        await waitRandom(800, 2000);
+
+        el("title").value = "月球邮局";
+        el("content").value =
+            "月球上的邮局每周只开门一天。今天，门口多了一封没有寄件人的信。";
+        // Date.now() 用于显示钟表时间，performance.now() 用于测量经过了多久。
+        const readyAt = Date.now();
+        const elapsedMs = Math.round(performance.now() - startTick);
+
+        el("ready").textContent = clock(readyAt);
+        el("elapsed").textContent = (elapsedMs / 1000).toFixed(2) + " 秒";
+
+        el("editor").disabled = false;
+        el("editor").hidden = false;
+        el("loading").hidden = true;
+
+        // 放在最后。Android 收到 success 时，用户已经可以输入。
+        if (window.test && typeof window.test.on === "function") {
+            window.test.on(JSON.stringify({ success: true, startedAt, readyAt, elapsedMs }));
+        }
+    }
+
+    openEditor();
+</script>
+</body>
+</html>

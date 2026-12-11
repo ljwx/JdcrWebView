@@ -40,6 +40,7 @@ dependencies {
     implementation("androidx.webkit:webkit:1.11.0")
     api(jdcr.kotlinx.serialization.json)
     testImplementation(libs.junit)
+    api(jdcr.jdcr.log)
 }
 
 afterEvaluate {

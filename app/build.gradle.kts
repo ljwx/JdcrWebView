@@ -4,7 +4,7 @@ plugins {
 }
 
 android {
-    namespace = "com.jdcr.hybrid"
+    namespace = "com.jdcr.jdcrwebview"
     compileSdk = 35
 
     defaultConfig {
