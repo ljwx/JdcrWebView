@@ -4,69 +4,165 @@ import android.content.Intent
 import android.os.Bundle
 import android.view.View
 import android.widget.Button
-import android.widget.FrameLayout
+import android.widget.Switch
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
-import com.jdcr.hybrid.engine.JdcrSystemWebEngine
-import com.jdcr.hybrid.jsAdapter.EditorJsInterfaceAdapter
-import com.jdcr.hybrid.log.JdcrHybridLog
-import com.jdcr.hybrid.transport.JdcrJsModule
-import com.jdcr.hybrid.transport.JdcrJsReply
-import com.jdcr.hybrid.transport.JdcrJsRouter
+import androidx.lifecycle.lifecycleScope
+import com.jdcr.hybrid.bridge.JsReply
+import com.jdcr.hybrid.document.Document
+import com.jdcr.hybrid.host.HostLease
 import com.jdcr.jdcrwebview.R
-import kotlinx.serialization.json.JsonNull
-import org.json.JSONException
-import org.json.JSONObject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.util.UUID
 
 class MainActivity : ComponentActivity() {
-
-    companion object {
-        lateinit var SingleHybrid: JdcrHybrid
-    }
-
-    private lateinit var container: FrameLayout
-    private lateinit var startLoad: Button
-
+    private lateinit var id: String
+    private lateinit var session: DemoSession
+    private val target by lazy { host(R.id.web_container, "A · 编辑台") }
+    private var lease: HostLease? = null
+    private var waiter: Job? = null
+    private var handedOff = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_demo)
-        SingleHybrid = JdcrHybrid(this) {
-            val engine = JdcrSystemWebEngine(this@MainActivity, { javaScriptEnabled = true })
-            JdcrHybrid.Components(
-                engine,
-                EditorJsInterfaceAdapter(engine)
-            )
+        showLayout(R.layout.activity_demo)
+        id = savedInstanceState?.getString(DemoSession.ID) ?: UUID.randomUUID().toString()
+        session = DemoSession.obtain(id, applicationContext)
+        val toggle = findViewById<Switch>(R.id.preload)
+        toggle.isChecked = session.enabled
+        toggle.setOnCheckedChangeListener { _, enabled -> prepare(enabled) }
+        if (session.hybrid == null) prepare(toggle.isChecked)
+        lifecycleScope.launch {
+            session.status.collect { findViewById<TextView>(R.id.status).text = it }
         }
-        startLoad = findViewById(R.id.start_load)
-        container = findViewById(R.id.web_container)
-
-        JdcrHybridLog.enable(true)
-
-        SingleHybrid.setJsRouter(createRouter())
-
-        SingleHybrid.attachToContainer(container, this)
-
-        startLoad.setOnClickListener {
-            SingleHybrid.loadUrl("file:///android_asset/editor.html")
+        onClick(R.id.start_load) { mount() }
+        onClick(R.id.reset) {
+            waiter?.cancel()
+            session.reset()
+            prepare(toggle.isChecked)
+            render()
         }
-        findViewById<View>(R.id.jump).setOnClickListener {
-            startActivity(Intent(this@MainActivity, SecondActivity::class.java))
+        onClick(R.id.reload) { navigate(false) }
+        onClick(R.id.plain) { navigate(true) }
+        onClick(R.id.send_event) { sendEvent() }
+        onClick(R.id.read_title) { readTitle() }
+        onClick(R.id.jump) { jump(false) }
+        onClick(R.id.jump_destroy) { jump(true) }
+        render()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (session.hybrid != null && !handedOff) mount()
+    }
+
+    private fun prepare(enabled: Boolean) {
+        waiter?.cancel()
+        session.prepare(enabled)
+        val prepared = session.prepared ?: return
+        waiter = lifecycleScope.launch {
+            prepared.awaitEnd()
+            if (session.prepared === prepared) session.status.value =
+                "预加载已失效 · 打开时重新加载"
         }
-        findViewById<View>(R.id.jump_destroy).setOnClickListener {
-            startActivity(Intent(this@MainActivity, SecondActivity::class.java))
+    }
+
+    private fun mount() {
+        val hybrid = session.open()
+        lease = hybrid.transfer(target)
+        watch(hybrid.document)
+        render()
+    }
+
+    private fun navigate(plain: Boolean) {
+        val hybrid = session.open()
+        lease = hybrid.transfer(target)
+        waiter?.cancel()
+        session.status.value = if (plain) "打开普通页" else "重新加载编辑器"
+        watch(hybrid.load(if (plain) session.plain else session.editor))
+        render()
+    }
+
+    private fun watch(document: Document?) {
+        waiter?.cancel()
+        waiter = lifecycleScope.launch {
+            try {
+                checkNotNull(document) { "文档已失效" }.awaitReady()
+                if (!document.request.bridgeEnable) session.status.value = "普通页已加载 · 桥已关闭"
+                document.awaitEnd()
+                if (session.hybrid?.document == null) session.status.value = "文档已失效 · 请重载"
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                session.status.value = "加载失败 · 点击重载重试"
+            }
+        }
+    }
+
+    private fun render() {
+        val active = session.hybrid != null
+        val bridged = session.hybrid?.document?.request?.bridgeEnable == true
+        findViewById<View>(R.id.preload).isEnabled = !active
+        findViewById<View>(R.id.welcome).visibility = if (active) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.actions).visibility = if (active) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.reset).isEnabled = active
+        findViewById<Button>(R.id.read_title).isEnabled = bridged
+        findViewById<Button>(R.id.send_event).isEnabled = bridged
+    }
+
+    private fun sendEvent() {
+        val hybrid = session.hybrid?.takeUnless { it.isDestroyed } ?: return toast("请重载")
+        val sent = hybrid.emitEvent("editor.message", buildJsonObject {
+            put("sequence", ++session.sequence)
+            put("text", "来自 Android 的问候")
+            put("sentAt", System.currentTimeMillis())
+        })
+        if (!sent) toast("桥还没就绪，请稍后再试")
+    }
+
+    private fun readTitle() {
+        val current = lease?.takeUnless { it.isReleased } ?: return toast("请重载")
+        lifecycleScope.launch {
+            try {
+                when (val result = current.callJs("editor.title")) {
+                    is JsReply.Success -> toast("网页标题 ${result.value}")
+                    is JsReply.Failure -> toast(result.message ?: result.code)
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                toast(error.message ?: "读取失败")
+            }
+        }
+    }
+
+    private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+
+    private fun jump(finishSource: Boolean) {
+        startActivity(
+            Intent(this, SecondActivity::class.java)
+                .putExtra(DemoSession.ID, id)
+                .putExtra(SecondActivity.OWNS_SESSION, finishSource)
+        )
+        if (finishSource) {
+            handedOff = true
             finish()
         }
     }
 
-    fun createRouter(): JdcrJsRouter {
-        return JdcrJsRouter(JdcrJsModule("test", mapOf("on" to { _ ->
-            Toast.makeText(this@MainActivity, "加载结果", Toast.LENGTH_SHORT).show()
-            JdcrJsReply.Success(JsonNull)
-        })))
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString(DemoSession.ID, id)
+        super.onSaveInstanceState(outState)
     }
 
     override fun onDestroy() {
+        lease?.release()
+        if (isFinishing && !handedOff) DemoSession.finish(id)
         super.onDestroy()
     }
 }

@@ -1,181 +1,174 @@
 package com.jdcr.hybrid
 
-import android.content.Context
-import android.content.MutableContextWrapper
-import android.view.ViewGroup
-import androidx.annotation.MainThread
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleOwner
-import com.jdcr.hybrid.engine.JdcrSystemWebEngine
-import com.jdcr.hybrid.engine.JdcrWebEngine
-import com.jdcr.hybrid.lease.HostLease
-import com.jdcr.hybrid.log.JdcrHybridLog
-import com.jdcr.hybrid.transport.JdcrJsCall
-import com.jdcr.hybrid.transport.JdcrJsReply
-import com.jdcr.hybrid.transport.JdcrJsRouter
-import com.jdcr.hybrid.transport.JdcrJsTransport
-import kotlinx.coroutines.CoroutineExceptionHandler
-import kotlinx.coroutines.CoroutineScope
+import com.jdcr.hybrid.bridge.JsReply
+import com.jdcr.hybrid.core.HybridBackend
+import com.jdcr.hybrid.document.Document
+import com.jdcr.hybrid.document.DocumentSession
+import com.jdcr.hybrid.document.PageRequest
+import com.jdcr.hybrid.host.HostLease
+import com.jdcr.hybrid.host.HybridHost
+import com.jdcr.hybrid.router.JsRouter
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancelChildren
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 
-class JdcrHybrid(context: Context, createComponents: ((Context) -> Components)? = null) {
-
-    class Components(val engine: JdcrWebEngine, val transport: JdcrJsTransport?)
-
-    private val appContext = context.applicationContext
-    private val webContext = MutableContextWrapper(appContext)
-    private val components =
-        createComponents?.invoke(webContext) ?: Components(JdcrSystemWebEngine(webContext), null)
-    private val webEngine = components.engine
-    private val transport = components.transport
-    private val webView = webEngine.view
-
-    private val jsScope = CoroutineScope(
-        SupervisorJob() + Dispatchers.Main.immediate +
-                CoroutineExceptionHandler { _, error ->
-                    JdcrHybridLog.e("JS 回包失败", error)
-                }
-    )
-    private var jsRouter: JdcrJsRouter? = null
-
+/** 一台引擎可以先加载再挂载，也可以挂载后多次换页。所有操作由 UI 线程串行调用。 */
+class JdcrHybrid(
+    private val backend: HybridBackend,
+    private val router: JsRouter = JsRouter(),
+    private val dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate
+) {
+    private val engine = backend.engine
+    private var currentDocument: DocumentSession? = null
     private var currentLease: HostLease? = null
-
-    private var destroyed: Boolean = false
+    private var changingDocument = false
+    private var changingHost = false
+    var isDestroyed = false
+        private set
+    val isAttached: Boolean get() = currentLease != null
+    val document: Document? get() = currentDocument?.document
 
     init {
+        engine.setOnInvalidatedListener(::destroy)
+    }
+
+    /** 显式 load 总是新建文档。参数检查失败时保留旧文档。 */
+    fun load(request: PageRequest): Document {
+        val snapshot = request.copy(allowedMethods = request.allowedMethods?.toSet())
+        return startDocument(snapshot)
+    }
+
+    private fun startDocument(request: PageRequest): Document {
+        checkAvailable()
+        check(!changingDocument) { "正在切换文档" }
+        require(backend.allowRequest(request)) { "当前后端拒绝加载此页面" }
+        val factory = if (request.bridgeEnable) {
+            checkNotNull(backend.createTransport) { "当前引擎没有配置 JS 通信实现" }
+        } else null
+        changingDocument = true
         try {
-            transport?.bind(::receiveJsCall)
-        } catch (e: Exception) {
-            //TODO
-        }
-    }
-
-    private fun checkDestroyed(api: String) {
-        check(!destroyed) { "hybrid已执行销毁,无法再执行:$api" }
-    }
-
-    @MainThread
-    fun setJsRouter(router: JdcrJsRouter) {
-        checkDestroyed("setJsRouter")
-        jsRouter = router
-        jsScope.coroutineContext.cancelChildren()
-    }
-
-    private fun receiveJsCall(jsCall: JdcrJsCall) {
-        if (destroyed) return
-        val router = jsRouter
-        jsScope.launch {
-            val result = router?.dispatch(jsCall.method, jsCall.payload)
-                ?: JdcrJsReply.Failure("未设置js通信")
-            ensureActive()
-            JdcrHybridLog.d("收到js调用:$result")
-            jsCall.reply?.invoke(result)
-        }
-    }
-
-    private fun attach(container: ViewGroup) {
-        webContext.baseContext = container.context
-        try {
-            container.addView(webView)
-            JdcrHybridLog.i("已执行添加父布局:$container")
-        } catch (e: Exception) {
-            webContext.baseContext = appContext
-            throw e
-        }
-    }
-
-    internal fun isHostLeasedExisting(container: ViewGroup, lifecycle: Lifecycle): HostLease? {
-        val hostLease = currentLease ?: return null
-        if (webView.parent === container
-            && hostLease.isOwnerLease(this)
-            && hostLease.isBoundTo(lifecycle)
-        ) {
-            return hostLease
-        }
-        return null
-    }
-
-    private fun clearCurrentLease() {
-        val previous = currentLease
-        currentLease = null
-        previous?.destroy()
-        JdcrHybridLog.i("当前租约已被销毁:$previous")
-    }
-
-    private fun createNewLease(hostLifecycle: Lifecycle): HostLease {
-        val lease = HostLease(this, hostLifecycle)
-        currentLease = lease
-        try {
-            lease.observeHost()
-            check(currentLease === lease && hostLifecycle.currentState != Lifecycle.State.DESTROYED)
-            JdcrHybridLog.i("创建新的租约:$lease")
-        } catch (e: Exception) {
-            lease.release()
-            JdcrHybridLog.e("挂载期间宿主已销毁", e)
-        }
-        return lease
-    }
-
-    @MainThread
-    fun attachToContainer(container: ViewGroup, lifecycleOwner: LifecycleOwner): HostLease {
-        checkDestroyed("attach")
-
-        val lifecycle = lifecycleOwner.lifecycle
-        check(lifecycle.currentState != Lifecycle.State.DESTROYED) { "宿主已销毁,无法添加父布局" }
-
-        val existing = isHostLeasedExisting(container, lifecycle)
-        if (existing != null) {
-            JdcrHybridLog.i("hybrid已被当前容器租赁,直接返回当前租约")
-            return existing
-        } else {
-            clearCurrentLease()
-            detach()
-            attach(container)
-        }
-        return createNewLease(lifecycle)
-    }
-
-    fun loadUrl(url: String) {
-        checkDestroyed("loadUrl")
-        webEngine.loadUrl(url)
-    }
-
-    private fun detach() {
-        try {
-            val parent = webView.parent as? ViewGroup ?: return
-            JdcrHybridLog.i("将hybrid从容器剥离:$parent")
-            parent.removeView(webView)
+            clearDocument(IllegalStateException("当前网页已被替换"))
+            checkAvailable()
+            val transport = factory?.invoke(request)
+            if (isDestroyed) {
+                transport?.close()
+                checkAvailable()
+            }
+            val session = DocumentSession(
+                request, transport, router, dispatcher, { currentLease }, ::onDocumentFailed
+            )
+            currentDocument = session
+            try {
+                session.start(engine)
+            } catch (error: Exception) {
+                onDocumentFailed(session, error)
+            }
+            return session.document
         } finally {
-            webContext.baseContext = appContext
+            changingDocument = false
+        }
+    }
+
+    /** 同一目标重复挂载返回原租约。切换目标需明确调用 transfer。 */
+    fun attach(host: HybridHost): HostLease = mount(host, false)
+
+    fun transfer(host: HybridHost): HostLease = mount(host, true)
+
+    private fun mount(host: HybridHost, transfer: Boolean): HostLease {
+        checkAvailable()
+        check(!changingHost) { "正在切换宿主" }
+        changingHost = true
+        try {
+            host.checkAvailable(engine)
+            currentLease?.let {
+                if (it.matches(host)) return it
+                check(transfer) { "已有宿主，请使用 transfer" }
+                releaseLease(it)
+            }
+            checkAvailable()
+            val lease = HostLease(this, host)
+            currentLease = lease
+            try {
+                lease.setBinding(host.bind(engine, lease))
+                check(!lease.isReleased) { "挂载过程中宿主已释放" }
+                return lease
+            } catch (error: Throwable) {
+                releaseLease(lease)
+                throw error
+            }
+        } finally {
+            changingHost = false
         }
     }
 
     internal fun releaseLease(lease: HostLease) {
-        if (lease === currentLease) {
-            clearCurrentLease()
-            detach()
+        if (currentLease !== lease) return
+        currentLease = null
+        val wasChanging = changingHost
+        changingHost = true
+        try {
+            lease.close()
+        } finally {
+            changingHost = wasChanging
+            if (!isDestroyed) engine.setActive(false)
         }
     }
 
-    fun end() {
-        JdcrHybridLog.i("结束任务")
-        jsRouter = null
-        jsScope.coroutineContext.cancelChildren()
-        clearCurrentLease()
-        transport?.close()
-        detach()
+    internal fun setActive(lease: HostLease, active: Boolean) {
+        if (currentLease === lease && !isDestroyed) engine.setActive(active)
+    }
+
+    internal suspend fun callJs(lease: HostLease, method: String, payload: JsonElement): JsReply {
+        check(currentLease === lease) { "宿主已失效" }
+        val session = currentDocument ?: return JsReply.Failure("NO_DOCUMENT")
+        return lease.duringBinding { session.callJs(method, payload) }
+    }
+
+    /** 返回 true 表示已提交给桥，网页无需回包。 */
+    fun emitEvent(name: String, payload: JsonElement = JsonNull): Boolean {
+        checkAvailable()
+        return currentDocument?.emitEvent(name, payload) ?: false
+    }
+
+    private fun onDocumentFailed(session: DocumentSession, error: Throwable) {
+        if (currentDocument !== session) return
+        val wasChanging = changingDocument
+        changingDocument = true
+        try {
+            clearDocument(error)
+        } finally {
+            changingDocument = wasChanging
+        }
+    }
+
+    private fun clearDocument(cause: Throwable) {
+        val previous = currentDocument ?: return
+        currentDocument = null
+        try {
+            engine.stopLoading()
+        } finally {
+            previous.close(cause)
+        }
     }
 
     fun destroy() {
-        JdcrHybridLog.i("销毁任务")
-        if (destroyed) return
-        destroyed = true
-        end()
-        webEngine.destroy()
+        if (isDestroyed) return
+        isDestroyed = true
+        val previous = currentDocument
+        currentDocument = null
+        try {
+            currentLease?.let(::releaseLease)
+        } finally {
+            try {
+                previous?.close(IllegalStateException("JdcrHybrid 已销毁"))
+            } finally {
+                engine.destroy()
+            }
+        }
     }
 
+    private fun checkAvailable() {
+        check(!isDestroyed) { "JdcrHybrid 已销毁" }
+    }
 }

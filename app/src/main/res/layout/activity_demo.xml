@@ -1,48 +1,175 @@
 <?xml version="1.0" encoding="utf-8"?>
-<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/demo_root"
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#F6F8FA">
+    android:orientation="vertical"
+    android:background="#F3F5F9">
 
     <LinearLayout
         android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:paddingHorizontal="12dp">
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:layout_height="wrap_content"
+            android:text="编辑台 A"
+            android:textStyle="bold"
+            android:textSize="21sp"
+            android:textColor="#162F51" />
+
+        <Switch
+            android:id="@+id/preload"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:saveEnabled="false"
+            android:text="预加载  " />
+
+        <Button
+            android:id="@+id/reset"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            style="?android:attr/borderlessButtonStyle"
+            android:text="结束本轮" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/status"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingHorizontal="14dp"
+        android:paddingBottom="8dp"
+        android:textColor="#136654"
+        android:textSize="14sp" />
+
+    <LinearLayout
+        android:id="@+id/welcome"
+        android:layout_width="match_parent"
         android:layout_height="match_parent"
+        android:gravity="center_vertical"
         android:orientation="vertical"
-        android:padding="16dp">
+        android:padding="28dp">
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="先加载，再见面"
+            android:textSize="28sp"
+            android:textStyle="bold"
+            android:textColor="#162F51" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginVertical="16dp"
+            android:text="等顶部收到就绪通知再打开，或现在接手正在加载的页面。\n\n结束本轮后关闭预加载，再试一次。编辑器会模拟 2.4 到 6 秒的启动过程。"
+            android:textSize="16sp"
+            android:lineSpacingExtra="5dp"
+            android:textColor="#40536F" />
+
+        <Button
+            android:id="@+id/start_load"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:text="打开编辑器"
+            android:textColor="#FFFFFF"
+            android:backgroundTint="#2257AF" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/actions"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:orientation="horizontal">
+            android:orientation="horizontal"
+            android:paddingHorizontal="8dp">
 
             <Button
-                android:id="@+id/start_load"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="开始加载" />
+                android:id="@+id/send_event"
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:layout_height="48dp"
+                android:text="发送事件"
+                android:textSize="14sp"
+                android:padding="2dp"
+                android:textColor="#163E62"
+                android:backgroundTint="#D9E9FB" />
+
+            <Button
+                android:id="@+id/read_title"
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:layout_height="48dp"
+                android:text="读取标题"
+                android:textSize="14sp"
+                android:padding="2dp"
+                android:textColor="#163E62"
+                android:backgroundTint="#D9E9FB" />
+
+            <Button
+                android:id="@+id/reload"
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:layout_height="48dp"
+                android:text="重载编辑器"
+                android:textSize="14sp"
+                android:padding="2dp"
+                android:textColor="#163E62"
+                android:backgroundTint="#D9E9FB" />
+
+            <Button
+                android:id="@+id/plain"
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:layout_height="48dp"
+                android:text="普通页"
+                android:textSize="14sp"
+                android:padding="2dp"
+                android:textColor="#163E62"
+                android:backgroundTint="#D9E9FB" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:paddingHorizontal="8dp">
 
             <Button
                 android:id="@+id/jump"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="跳转" />
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:layout_height="48dp"
+                android:text="转到 B · 可返回"
+                android:textSize="14sp"
+                android:padding="2dp"
+                android:textColor="#163E62"
+                android:backgroundTint="#D9E9FB" />
 
             <Button
                 android:id="@+id/jump_destroy"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="跳转并销毁" />
-
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:layout_height="48dp"
+                android:text="转到 B · 结束 A"
+                android:textSize="14sp"
+                android:padding="2dp"
+                android:textColor="#163E62"
+                android:backgroundTint="#D9E9FB" />
         </LinearLayout>
-
-        <FrameLayout
-            android:id="@+id/web_container"
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1"
-            android:visibility="visible" />
-
     </LinearLayout>
-</FrameLayout>
+
+    <FrameLayout
+        android:id="@+id/web_container"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:background="#E4EAF2" />
+</LinearLayout>

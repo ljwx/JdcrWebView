@@ -1,55 +1,47 @@
 package com.jdcr.hybrid
 
 import android.os.Bundle
-import android.view.View
-import android.widget.Button
-import android.widget.FrameLayout
+import android.widget.TextView
 import androidx.activity.ComponentActivity
-import com.jdcr.hybrid.lease.HostLease
+import com.jdcr.hybrid.host.HostLease
 import com.jdcr.jdcrwebview.R
 
 class SecondActivity : ComponentActivity() {
+    companion object {
+        const val OWNS_SESSION = "ownsSession"
+    }
 
-    private lateinit var container1: FrameLayout
-    private lateinit var container2: FrameLayout
-    private lateinit var loadA: Button
-    private lateinit var loadB: Button
-
-    private var currentLease: HostLease? = null
+    private val id by lazy { requireNotNull(intent.getStringExtra(DemoSession.ID)) }
+    private val first by lazy { host(R.id.web_container1, "B · 上方") }
+    private val second by lazy { host(R.id.web_container2, "B · 下方") }
+    private var lease: HostLease? = null
+    private var upper = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_second)
-
-        loadA = findViewById(R.id.load_a)
-        loadB = findViewById(R.id.load_b)
-        container1 = findViewById(R.id.web_container1)
-        container2 = findViewById(R.id.web_container2)
-
-        loadA.setOnClickListener {
-            switchLease(true)
-            MainActivity.SingleHybrid.loadUrl("file:///android_asset/editor.html")
-        }
-        loadB.setOnClickListener {
-            switchLease(false)
-            MainActivity.SingleHybrid.loadUrl("file:///android_asset/editor.html")
-        }
-
+        showLayout(R.layout.activity_second)
+        onClick(R.id.load_a) { move(true) }
+        onClick(R.id.load_b) { move(false) }
+        onClick(R.id.back) { finish() }
+        move(savedInstanceState?.getBoolean("upper") ?: true)
     }
 
-    fun switchLease(isContainer1: Boolean) {
-        val previous = currentLease
-        currentLease = null
-        previous?.release()
-        if (isContainer1) {
-            currentLease = MainActivity.SingleHybrid.attachToContainer(container1, this)
-            container1.visibility = View.VISIBLE
-            container2.visibility = View.GONE
-        } else {
-            currentLease = MainActivity.SingleHybrid.attachToContainer(container2, this)
-            container1.visibility = View.GONE
-            container2.visibility = View.VISIBLE
-        }
+    private fun move(top: Boolean) {
+        upper = top
+        val hybrid = DemoSession.obtain(id, applicationContext).open()
+        lease = hybrid.transfer(if (top) first else second)
+        findViewById<TextView>(R.id.position).text =
+            if (top) "B · 正在上方编辑" else "B · 正在下方编辑"
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("upper", upper)
+        super.onSaveInstanceState(outState)
+    }
+
+    override fun onDestroy() {
+        lease?.release()
+        if (isFinishing && intent.getBooleanExtra(OWNS_SESSION, false)) DemoSession.finish(id)
+        super.onDestroy()
+    }
 }

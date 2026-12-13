@@ -1,49 +1,79 @@
 <?xml version="1.0" encoding="utf-8"?>
-<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/demo_root"
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#F6F8FA">
+    android:orientation="vertical"
+    android:background="#F3F5F9">
+
+    <TextView
+        android:id="@+id/position"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:padding="12dp"
+        android:textStyle="bold"
+        android:textColor="#162F51"
+        android:textSize="19sp" />
 
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:orientation="vertical"
-        android:padding="16dp">
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:paddingHorizontal="8dp">
 
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:orientation="horizontal">
-
-            <Button
-                android:id="@+id/load_a"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="开始加载" />
-
-            <Button
-                android:id="@+id/load_b"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="开始加载" />
-
-        </LinearLayout>
-
-        <FrameLayout
-            android:id="@+id/web_container1"
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
+        <Button
+            android:id="@+id/load_a"
+            android:layout_width="0dp"
             android:layout_weight="1"
-            android:visibility="gone" />
+            android:layout_height="48dp"
+            android:text="移到上方"
+            android:textSize="14sp"
+            android:padding="2dp"
+            android:textColor="#163E62"
+            android:backgroundTint="#D9E9FB" />
 
-        <FrameLayout
-            android:id="@+id/web_container2"
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
+        <Button
+            android:id="@+id/load_b"
+            android:layout_width="0dp"
             android:layout_weight="1"
-            android:visibility="gone" />
+            android:layout_height="48dp"
+            android:text="移到下方"
+            android:textSize="14sp"
+            android:padding="2dp"
+            android:textColor="#163E62"
+            android:backgroundTint="#D9E9FB" />
 
+        <Button
+            android:id="@+id/back"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:layout_height="48dp"
+            android:text="关闭 B"
+            android:textSize="14sp"
+            android:padding="2dp"
+            android:textColor="#163E62"
+            android:backgroundTint="#D9E9FB" />
     </LinearLayout>
-</FrameLayout>
+
+    <FrameLayout
+        android:id="@+id/web_container1"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:background="#E4EAF2" />
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center"
+        android:padding="6dp"
+        android:background="#D9E9FB"
+        android:textColor="#163E62"
+        android:text="换位置后，试试网页里的「询问宿主」" />
+
+    <FrameLayout
+        android:id="@+id/web_container2"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:background="#E4EAF2" />
+</LinearLayout>

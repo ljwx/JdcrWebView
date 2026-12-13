@@ -1,0 +1,4 @@
+interface:
+  display_name: "JDCR知识教学"
+  short_description: "从身边的问题出发，每次学懂一个关键点，再用新场景验证理解"
+  default_prompt: "请用 $jdcr-teach 从我熟悉的例子讲起，带我一步步想清楚这个问题。"

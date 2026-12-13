@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>普通页</title>
+    <style>body { padding: 24px; color: #163e62; font: 16px/1.7 system-ui; }</style>
+</head>
+<body>
+    <h2>这是一张普通网页</h2>
+    <p>同一台 WebView 已经换了文档。上一个编辑器的草稿随之结束。</p>
+    <strong id="state"></strong>
+    <p>点上方「重载编辑器」重新建立通信。</p>
+    <script>
+        document.getElementById("state").textContent = window.JdcrInterface
+            ? "异常 · 仍能访问旧桥" : "验证通过 · 没有注入通信对象";
+    </script>
+</body>
+</html>

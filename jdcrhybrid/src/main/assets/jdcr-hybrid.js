@@ -1,11 +1,17 @@
 /* Load on the approved main page. Register JS handlers before connect(). */
 (() => {
-  const port = window.JdcrNative;
+  const endpoint = window.JdcrInterface;
+  const port = endpoint ? {
+    sessionId: endpoint.sessionId(),
+    postMessage: raw => endpoint.postMessage(raw)
+  } : window.JdcrNative;
+  if (endpoint) window.JdcrNative = port;
+  const events = new Map();
   const handlers = new Map();
   const pending = new Map();
   const limit = 32;
   const maxChars = 256 * 1024;
-  const timeoutMs = 10000;
+  const timeoutMs = 17000;
   let nextId = 0;
   let connecting;
   let connected = false;
@@ -40,12 +46,17 @@
       ready();
       return;
     }
+    if (connected && frame.type === "event") {
+      const listener = events.get(frame.name);
+      if (listener) listener(frame.value);
+      return;
+    }
     if (!connected || typeof frame.id !== "string" || frame.id.length > 128) return;
     if (frame.type === "result") {
       const request = pending.get(frame.id);
       if (!request) return;
       if (frame.error == null) request.resolve(frame.value);
-      else request.reject(new Error(frame.error));
+      else request.reject(new Error(frame.message || frame.error));
       return;
     }
     if (frame.type !== "call" || !validMethod(frame.method)) return;
@@ -84,6 +95,16 @@
 
   window.JdcrHybrid = {
     connect,
+    async notify(method, args = {}) {
+      if (!validMethod(method)) throw new Error("Invalid notification");
+      await connect();
+      send({type: "notify", method, args});
+    },
+    onEvent(name, handler) {
+      if (!validMethod(name) || typeof handler !== "function") throw new Error("Invalid event");
+      events.set(name, handler);
+      return () => { if (events.get(name) === handler) events.delete(name); };
+    },
     register(method, handler) {
       if (!validMethod(method) || typeof handler !== "function") throw new Error("Invalid JS handler");
       handlers.set(method, handler);

@@ -6,99 +6,71 @@
     <title>作品编辑器</title>
 
     <script>
-        // 在页面最早执行的脚本里记下启动时刻。
         const startedAt = Date.now();
         const startTick = performance.now();
     </script>
 
     <style>
         * { box-sizing: border-box; }
+        [hidden] { display: none !important; }
 
         body {
             margin: 0;
+            padding: 16px;
             background: #f3f5f9;
             color: #20293a;
-            font: 16px/1.5 Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+            font: 16px system-ui, sans-serif;
         }
 
-        main { max-width: 620px; margin: 0 auto; padding: 24px 16px; }
-
-        header { margin-bottom: 16px; }
-
-        h1 { margin: 0; font-size: 23px; }
+        main { max-width: 620px; margin: auto; }
+        h2 { font-size: 16px; }
 
         .card {
-            margin: 0 0 14px;
-            padding: 20px;
+            min-width: 0;
+            margin: 0 0 12px;
+            padding: 16px;
             background: white;
-            border: 1px solid #e0e5ed;
-            border-radius: 16px;
-            box-shadow: 0 3px 12px rgba(30, 45, 70, .04);
+            border: 1px solid #dce3ef;
+            border-radius: 10px;
         }
 
-        .loading-content {
-            display: flex;
-            min-height: 180px;
-            flex-direction: column;
-            align-items: center;
-            justify-content: center;
-            gap: 12px;
-            color: #425964;
-        }
+        label { display: block; margin: 12px 0 4px; }
 
-        .spinner {
-            width: 32px;
-            height: 32px;
-            border: 3px solid #e7edff;
-            border-top-color: #394fa3;
-            border-radius: 50%;
-            animation: spin 800ms linear infinite;
-        }
-
-        @keyframes spin { to { transform: rotate(360deg); } }
-        @media (prefers-reduced-motion: reduce) {
-            .spinner { animation: none; }
-        }
-
-        fieldset { min-width: 0; }
-        label { display: block; margin-bottom: 6px; font-weight: 600; }
-
-        input, textarea {
-            display: block;
-            width: 100%;
-            padding: 12px;
+        button, input, textarea {
+            padding: 8px 10px;
             border: 1px solid #cbd3df;
-            border-radius: 8px;
+            border-radius: 6px;
             background: #fcfdff;
             color: inherit;
             font: inherit;
         }
 
-        input { margin-bottom: 18px; }
-        textarea { min-height: 145px; resize: vertical; }
-        input:focus, textarea:focus { outline: 2px solid #657bd4; }
-
-        h2 { margin: 0 0 12px; font-size: 15px; }
-        dl { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 0; }
-        dt { color: #667085; font-size: 13px; }
-        dd { margin: 4px 0 0; font-size: 15px; font-variant-numeric: tabular-nums; }
+        input, textarea { width: 100%; }
+        textarea { min-height: 120px; }
+        button { color: #16457f; }
+        button:disabled { opacity: 0.55; }
+        dt { color: #566378; }
+        dd { margin: 0 0 8px; }
     </style>
 </head>
 
 <body>
 <main>
-    <header>
-        <h1>作品编辑器</h1>
-    </header>
+    <section class="card">
+        <strong>Android 主动事件</strong>
+        <div id="nativeEvent" role="status">等待原生发送事件</div>
+    </section>
 
-    <div id="loading" class="card">
-        <div class="loading-content" role="status">
-            <span class="spinner" aria-hidden="true"></span>
-            <span id="status">正在读取配置…</span>
-        </div>
-    </div>
+    <section id="loading" class="card" role="status">
+        <span id="loadingStatus">正在读取配置…</span>
+    </section>
 
     <fieldset id="editor" class="card" hidden disabled>
+        <button id="getContent" type="button">从 Android 获取内容</button>
+        <button id="host" type="button">询问宿主</button>
+        <span id="where"></span>
+        <p id="contentStatus" role="status">等待获取内容</p>
+
         <label for="title">作品名称</label>
         <input id="title" type="text" placeholder="输入作品名称">
 
@@ -109,28 +81,36 @@
     <section class="card">
         <h2>本次加载</h2>
         <dl>
-            <div>
-                <dt>网页启动</dt>
-                <dd id="started">—</dd>
-            </div>
-            <div>
-                <dt>编辑就绪</dt>
-                <dd id="ready">—</dd>
-            </div>
-            <div>
-                <dt>实际耗时</dt>
-                <dd id="elapsed">—</dd>
-            </div>
+            <dt>网页启动</dt>
+            <dd id="started">—</dd>
+            <dt>编辑就绪</dt>
+            <dd id="ready">—</dd>
+            <dt>实际耗时</dt>
+            <dd id="elapsed">—</dd>
         </dl>
     </section>
+
 </main>
 
+<script src="jdcr-hybrid.js"></script>
 <script>
     const el = id => document.getElementById(id);
+    const bridge = window.JdcrHybrid;
+    bridge.register("editor.title", () => el("title").value);
+    bridge.onEvent("editor.message", ({ sequence, sentAt, text }) => {
+        el("nativeEvent").textContent = "#" + sequence + " · " + clock(sentAt) + " · " + text;
+    });
+    el("host").onclick = async () => {
+        try {
+            el("where").textContent = await bridge.callNative("screen.name");
+        } catch (error) {
+            el("where").textContent = error.message;
+        }
+    };
 
     function waitRandom(min, max) {
-        const ms = min + Math.floor(Math.random() * (max - min + 1));
-        return new Promise(resolve => setTimeout(resolve, ms));
+        const delay = min + Math.floor(Math.random() * (max - min + 1));
+        return new Promise(resolve => setTimeout(resolve, delay));
     }
 
     function clock(ms) {
@@ -140,20 +120,15 @@
     async function openEditor() {
         el("started").textContent = clock(startedAt);
 
-        // 阶段一：模拟等待编辑器配置。
-        await waitRandom(400, 1000);
-
-        // 阶段二：模拟读取作品草稿。
-        el("status").textContent = "正在载入草稿…";
+        await bridge.connect();
+        el("loadingStatus").textContent = "桥已接通 · 正在读取配置…";
         await waitRandom(800, 2000);
 
-        el("title").value = "月球邮局";
-        el("content").value =
-            "月球上的邮局每周只开门一天。今天，门口多了一封没有寄件人的信。";
-        // Date.now() 用于显示钟表时间，performance.now() 用于测量经过了多久。
+        el("loadingStatus").textContent = "正在初始化编辑区…";
+        await waitRandom(1600, 4000);
+
         const readyAt = Date.now();
         const elapsedMs = Math.round(performance.now() - startTick);
-
         el("ready").textContent = clock(readyAt);
         el("elapsed").textContent = (elapsedMs / 1000).toFixed(2) + " 秒";
 
@@ -161,13 +136,34 @@
         el("editor").hidden = false;
         el("loading").hidden = true;
 
-        // 放在最后。Android 收到 success 时，用户已经可以输入。
-        if (window.test && typeof window.test.on === "function") {
-            window.test.on(JSON.stringify({ success: true, startedAt, readyAt, elapsedMs }));
+        try {
+            await bridge.notify("editor.ready", { startedAt, readyAt, elapsedMs });
+        } catch (error) {
+            el("contentStatus").textContent = error.message;
         }
     }
 
-    openEditor();
+    const getContent = el("getContent");
+
+    getContent.addEventListener("click", async () => {
+        getContent.disabled = true;
+        el("contentStatus").textContent = "正在向 Android 请求作品…";
+
+        try {
+            const work = await bridge.callNative("editor.getContent", { workId: "demo-001" });
+            el("title").value = work.title;
+            el("content").value = work.content;
+            el("contentStatus").textContent =
+                "作品 " + work.id + " · 作者 " + work.author.name
+                + " · " + work.tags.join("、");
+        } catch (error) {
+            el("contentStatus").textContent = "获取失败：" + error.message;
+        } finally {
+            getContent.disabled = false;
+        }
+    });
+
+    openEditor().catch(error => { el("loadingStatus").textContent = error.message; });
 </script>
 </body>
 </html>
