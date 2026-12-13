@@ -12,7 +12,7 @@
     <strong id="state"></strong>
     <p>点上方「重载编辑器」重新建立通信。</p>
     <script>
-        document.getElementById("state").textContent = window.JdcrInterface
+        document.getElementById("state").textContent = window.JdcrInterface || window.JdcrNative
             ? "异常 · 仍能访问旧桥" : "验证通过 · 没有注入通信对象";
     </script>
 </body>

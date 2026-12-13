@@ -71,6 +71,14 @@
             android:textColor="#40536F" />
 
         <Button
+            android:id="@+id/channel"
+            android:layout_width="match_parent"
+            android:layout_height="50dp"
+            android:textAllCaps="false"
+            android:backgroundTint="#D9E9FB"
+            android:textColor="#163E62" />
+
+        <Button
             android:id="@+id/start_load"
             android:layout_width="match_parent"
             android:layout_height="56dp"

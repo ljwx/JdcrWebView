@@ -2,6 +2,8 @@ package com.jdcr.hybrid
 
 import android.content.Context
 import com.jdcr.hybrid.android.AndroidHybridFactory
+import com.jdcr.hybrid.android.localAssetBackend
+import com.jdcr.hybrid.android.bridge.BridgeMode
 import com.jdcr.hybrid.document.Document
 import com.jdcr.hybrid.document.PageRequest
 import com.jdcr.hybrid.jsmodule.editorModule
@@ -33,9 +35,12 @@ internal class DemoSession private constructor(context: Context) {
     )
     val plain = PageRequest("file:///android_asset/plain.html")
     val status = MutableStateFlow("按需加载 · 打开时创建引擎")
-    private val factory = AndroidHybridFactory(context) {
-        JsRouter(editorModule { ms -> status.value = "已收到 editor.ready · $ms ms" })
-    }
+    var mode = BridgeMode.AUTO
+        private set
+    private val factory =
+        AndroidHybridFactory(context, createBackend = { localAssetBackend(it, mode) }) {
+            JsRouter(editorModule { ms -> status.value = "已收到 editor.ready · $ms ms" })
+        }
     private val preloads = PreloadManager(factory, capacity = 1)
     val enabled get() = preloads.enabled
     var hybrid: JdcrHybrid? = null
@@ -43,6 +48,13 @@ internal class DemoSession private constructor(context: Context) {
     var sequence = 0
     var prepared: Document? = null
         private set
+
+    fun select(mode: BridgeMode) {
+        check(hybrid == null)
+        preloads.clear()
+        prepared = null
+        this.mode = mode
+    }
 
     fun prepare(enabled: Boolean) {
         preloads.enabled = enabled

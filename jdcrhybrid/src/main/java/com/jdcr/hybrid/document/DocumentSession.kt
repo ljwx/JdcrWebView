@@ -1,5 +1,6 @@
 package com.jdcr.hybrid.document
 
+import com.jdcr.hybrid.bridge.BridgeProtocol
 import com.jdcr.hybrid.bridge.JsCall
 import com.jdcr.hybrid.bridge.JsReply
 import com.jdcr.hybrid.bridge.JsTransport
@@ -11,6 +12,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
@@ -33,6 +35,7 @@ internal class DocumentSession(
     private val pageFinished = CompletableDeferred<Unit>()
     private var closed = false
     private var ready = false
+    private var activeCalls = 0
     private val navigationListener = object : NavigationListener {
         override fun onPageFinished(url: String) {
             pageFinished.complete(Unit)
@@ -66,8 +69,13 @@ internal class DocumentSession(
 
     private fun receiveJsCall(call: JsCall) {
         if (closed) return
+        if (activeCalls >= BridgeProtocol.MAX_CALLS) {
+            call.reply?.invoke(JsReply.Failure("BRIDGE_BUSY"))
+            return
+        }
         val lease = currentLease()
-        scope.launch {
+        activeCalls++
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             val result = try {
                 dispatch(call, lease)
             } catch (error: CancellationException) {
@@ -75,8 +83,20 @@ internal class DocumentSession(
                 JsReply.Failure("CALL_CANCELLED", "宿主已切换或操作取消")
             }
             ensureActive()
-            if (!closed) call.reply?.invoke(result)
+            if (!closed) {
+                try {
+                    call.reply?.invoke(result)
+                } catch (error: Exception) {
+                    onFailure(this@DocumentSession, error)
+                }
+            }
         }
+        call.task = job
+        job.invokeOnCompletion {
+            activeCalls--
+            call.task = null
+        }
+        job.start()
     }
 
     private suspend fun dispatch(call: JsCall, lease: HostLease?): JsReply {

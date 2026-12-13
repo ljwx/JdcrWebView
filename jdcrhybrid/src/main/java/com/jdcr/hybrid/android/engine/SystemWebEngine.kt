@@ -20,6 +20,11 @@ class SystemWebEngine(
     private val allowNavigation: (String) -> Boolean = { true },
     configurationSettings: WebSettings.() -> Unit = {}
 ) : AndroidWebEngine {
+    internal var approvedMainPage: ((String) -> Boolean)? = null
+    internal var resolveUrl: (String) -> String = { it }
+
+    @Volatile
+    internal var intercept: ((WebResourceRequest) -> WebResourceResponse?)? = null
     private var destroyed = false
     private var rendererGone = false
     private var active = true
@@ -56,7 +61,7 @@ class SystemWebEngine(
         stopLoading()
         navigationListener = listener
         try {
-            view.loadUrl(url)
+            view.loadUrl(resolveUrl(url))
         } catch (error: Exception) {
             clearNavigation()
             throw error
@@ -138,6 +143,13 @@ class SystemWebEngine(
     }
 
     private inner class EngineWebViewClient : WebViewClient() {
+        override fun shouldInterceptRequest(
+            view: WebView,
+            request: WebResourceRequest
+        ): WebResourceResponse? {
+            return intercept?.invoke(request)
+        }
+
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             return !allowNavigation(request.url.toString())
         }
@@ -147,6 +159,10 @@ class SystemWebEngine(
             url: String,
             favicon: Bitmap?
         ) {
+            if (approvedMainPage?.invoke(url) == false) {
+                invalidatedListener?.invoke()
+                return
+            }
             val listener = navigationListener ?: return
             startedUrl = url
             listener.onPageStarted(url)

@@ -1,0 +1,96 @@
+package com.jdcr.hybrid.bridge.dsbridge
+
+import com.jdcr.hybrid.bridge.BridgeProtocol
+import com.jdcr.hybrid.bridge.JsCall
+import com.jdcr.hybrid.bridge.JsReply
+import com.jdcr.hybrid.bridge.JsTransport
+import com.jdcr.hybrid.exception.JsErrorCode
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonElement
+
+/** DSBridge 自己负责回包关联。这里仅负责当前文档的生命周期，不依赖 DSBridge 二进制库。 */
+class DsBridgeTransport(
+    private val port: DsBridgePort,
+    private val timeoutMs: Long = 15_000
+) : JsTransport {
+    private val ready = CompletableDeferred<Unit>()
+    private val pending = mutableSetOf<CompletableDeferred<JsReply>>()
+    private var unbind: (() -> Unit)? = null
+    private var bound = false
+    private var closed = false
+
+    init {
+        require(timeoutMs > 0)
+    }
+
+    override fun bind(onCall: (JsCall) -> Unit) {
+        check(!bound && !closed)
+        bound = true
+        val cleanup = port.bind({ result ->
+            if (!closed) result.fold(ready::complete, ready::completeExceptionally)
+        }) incoming@{ call ->
+            if (closed) return@incoming
+            val reply = call.reply
+            if (reply == null) {
+                onCall(call)
+            } else {
+                var replied = false
+                onCall(JsCall(call.method, call.payload) { value ->
+                    if (!closed && !replied) {
+                        replied = true
+                        reply(value)
+                    }
+                })
+            }
+        }
+        if (closed) cleanup() else unbind = cleanup
+    }
+
+    override suspend fun awaitBridgeReady() {
+        check(bound && !closed)
+        ready.await()
+        check(!closed)
+    }
+
+    override suspend fun callJs(method: String, payload: JsonElement): JsReply {
+        require(BridgeProtocol.validName(method))
+        return withTimeoutOrNull(timeoutMs) {
+            awaitBridgeReady()
+            if (pending.size >= BridgeProtocol.MAX_CALLS) return@withTimeoutOrNull JsReply.Failure("BRIDGE_BUSY")
+            val result = CompletableDeferred<JsReply>()
+            pending.add(result)
+            var cleanup: (() -> Unit)? = null
+            try {
+                cleanup = port.callHandler(method, payload) { result.complete(it) }
+                result.await()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                JsReply.Failure("SEND_FAILED")
+            } finally {
+                pending.remove(result)
+                result.cancel()
+                cleanup?.invoke()
+            }
+        } ?: JsReply.Failure(JsErrorCode.METHOD_REPLY_TIMEOUT)
+    }
+
+    override fun emitEvent(name: String, payload: JsonElement): Boolean {
+        require(BridgeProtocol.validName(name))
+        if (closed || !ready.isCompleted || ready.isCancelled) return false
+        return port.emitEvent(name, payload)
+    }
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        ready.cancel()
+        pending.toList().forEach { it.cancel() }
+        pending.clear()
+        val cleanup = unbind
+        unbind = null
+        cleanup?.invoke()
+    }
+}

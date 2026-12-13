@@ -119,6 +119,13 @@ class JdcrHybrid(
         if (currentLease === lease && !isDestroyed) engine.setActive(active)
     }
 
+    /** 只跟随当前文档，可在领取后、挂载前调用。 */
+    suspend fun callJs(method: String, payload: JsonElement = JsonNull): JsReply {
+        checkAvailable()
+        val session = currentDocument ?: return JsReply.Failure("NO_DOCUMENT")
+        return session.callJs(method, payload)
+    }
+
     internal suspend fun callJs(lease: HostLease, method: String, payload: JsonElement): JsReply {
         check(currentLease === lease) { "宿主已失效" }
         val session = currentDocument ?: return JsReply.Failure("NO_DOCUMENT")

@@ -9,6 +9,8 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
+import com.jdcr.hybrid.android.bridge.BridgeMode
+import com.jdcr.hybrid.android.bridge.WebMessageTransport
 import com.jdcr.hybrid.bridge.JsReply
 import com.jdcr.hybrid.document.Document
 import com.jdcr.hybrid.host.HostLease
@@ -34,6 +36,23 @@ class MainActivity : ComponentActivity() {
         id = savedInstanceState?.getString(DemoSession.ID) ?: UUID.randomUUID().toString()
         session = DemoSession.obtain(id, applicationContext)
         val toggle = findViewById<Switch>(R.id.preload)
+        val selector = findViewById<Button>(R.id.channel)
+        val modes = BridgeMode.values()
+            .filter { it != BridgeMode.WEB_MESSAGE || WebMessageTransport.isSupported() }
+
+        fun updateChannel() {
+            selector.text = when (session.mode) {
+                BridgeMode.AUTO -> "通信方式 · 自动选择"
+                BridgeMode.WEB_MESSAGE -> "通信方式 · WebMessage"
+                BridgeMode.JS_INTERFACE -> "通信方式 · JSInterface"
+            }
+        }
+        updateChannel()
+        selector.setOnClickListener {
+            session.select(modes[(modes.indexOf(session.mode) + 1) % modes.size])
+            updateChannel()
+            prepare(toggle.isChecked)
+        }
         toggle.isChecked = session.enabled
         toggle.setOnCheckedChangeListener { _, enabled -> prepare(enabled) }
         if (session.hybrid == null) prepare(toggle.isChecked)

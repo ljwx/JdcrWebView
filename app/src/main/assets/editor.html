@@ -57,7 +57,7 @@
 <body>
 <main>
     <section class="card">
-        <strong>Android 主动事件</strong>
+        <strong>Android 主动事件 · <span id="transport"></span></strong>
         <div id="nativeEvent" role="status">等待原生发送事件</div>
     </section>
 
@@ -121,6 +121,7 @@
         el("started").textContent = clock(startedAt);
 
         await bridge.connect();
+        el("transport").textContent = bridge.transport;
         el("loadingStatus").textContent = "桥已接通 · 正在读取配置…";
         await waitRandom(800, 2000);
 

@@ -264,9 +264,9 @@ class HybridLifecycleTest {
     fun routerHandlesDuplicatesErrorsAndTimeouts() = verify {
         val module = JsModule(
             "demo", mapOf(
-            "slow" to { awaitCancellation() },
-            "invalid" to { error("bad data") }
-        ))
+                "slow" to { awaitCancellation() },
+                "invalid" to { error("bad data") }
+            ))
         assertTrue(runCatching { JsRouter(module, module) }.isFailure)
         val routes = JsRouter(module, timeoutMs = 20)
         assertEquals("40004", (routes.dispatch("missing") as JsReply.Failure).code)
@@ -328,6 +328,35 @@ class HybridLifecycleTest {
         assertFalse(lease.isReleased)
         bridge.reply.complete(JsReply.Success())
         assertEquals(JsReply.Success(), lease.callJs("read"))
+    }
+
+    @Test
+    fun documentCallStartsOffscreenAndSurvivesTransfer() = verify {
+        val hybrid = create()
+        hybrid.load(editor)
+        val result = async { hybrid.callJs("config") }
+        bridge.ready.complete(Unit)
+        bridge.called.await()
+        hybrid.attach(Host())
+        hybrid.transfer(Host())
+        bridge.reply.complete(JsReply.Success(JsonPrimitive(42)))
+        assertEquals(JsReply.Success(JsonPrimitive(42)), result.await())
+    }
+
+    @Test
+    fun documentCallEndsOnReloadEvenWhenUrlMatches() = verify {
+        val hybrid = create()
+        assertEquals(JsReply.Failure("NO_DOCUMENT"), hybrid.callJs("read"))
+        hybrid.load(editor)
+        val old = bridge
+        old.ready.complete(Unit)
+        val result = async { hybrid.callJs("read") }
+        old.called.await()
+        hybrid.load(editor)
+        result.join()
+        assertTrue(result.isCancelled)
+        old.reply.complete(JsReply.Success())
+        assertFalse(bridge.reply.isCompleted)
     }
 
     private fun verify(block: suspend Fixture.() -> Unit) = runBlocking {
