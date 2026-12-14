@@ -6,6 +6,7 @@ import com.jdcr.hybrid.bridge.JsReply
 import com.jdcr.hybrid.bridge.JsTransport
 import com.jdcr.hybrid.engine.NavigationListener
 import com.jdcr.hybrid.engine.WebEngine
+import com.jdcr.hybrid.exception.JsErrorCode
 import com.jdcr.hybrid.host.HostLease
 import com.jdcr.hybrid.router.JsRouter
 import kotlinx.coroutines.CancellationException
@@ -70,7 +71,7 @@ internal class DocumentSession(
     private fun receiveJsCall(call: JsCall) {
         if (closed) return
         if (activeCalls >= BridgeProtocol.MAX_CALLS) {
-            call.reply?.invoke(JsReply.Failure("BRIDGE_BUSY"))
+            call.reply?.invoke(JsReply.Failure(JsErrorCode.BRIDGE_BUSY))
             return
         }
         val lease = currentLease()
@@ -80,7 +81,7 @@ internal class DocumentSession(
                 dispatch(call, lease)
             } catch (error: CancellationException) {
                 ensureActive()
-                JsReply.Failure("CALL_CANCELLED", "宿主已切换或操作取消")
+                JsReply.Failure(JsErrorCode.CALL_CANCELLED, "宿主已切换或操作取消")
             }
             ensureActive()
             if (!closed) {
@@ -102,16 +103,16 @@ internal class DocumentSession(
     private suspend fun dispatch(call: JsCall, lease: HostLease?): JsReply {
         val method = call.method
         if (request.allowedMethods?.contains(method) == false) {
-            return JsReply.Failure("METHOD_DENIED", method)
+            return JsReply.Failure(JsErrorCode.METHOD_DENIED, method)
         }
         if (router.contains(method)) return router.dispatch(method, call.payload)
-        if (lease == null || lease.isReleased) return JsReply.Failure("HOST_UNAVAILABLE")
+        if (lease == null || lease.isReleased) return JsReply.Failure(JsErrorCode.HOST_UNAVAILABLE)
         val hostRouter = lease.router ?: return router.dispatch(method, call.payload)
         return lease.duringBinding { hostRouter.dispatch(method, call.payload) }
     }
 
     suspend fun callJs(method: String, payload: JsonElement): JsReply {
-        val bridge = transport ?: return JsReply.Failure("JS_BRIDGE_DISABLED")
+        val bridge = transport ?: return JsReply.Failure(JsErrorCode.JS_BRIDGE_DISABLED)
         // 文档结束和调用方取消，任一发生都要终止等待。
         val call = scope.async {
             document.awaitReady()

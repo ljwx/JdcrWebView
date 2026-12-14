@@ -9,7 +9,8 @@ class Document internal constructor(
     private val dispatcher: CoroutineDispatcher
 ) {
     private val ready = CompletableDeferred<Unit>()
-    private val ended = CompletableDeferred<Throwable>()
+    private val ended = CompletableDeferred<Unit>()
+    private var endCause: Throwable? = null
 
     suspend fun awaitReady() {
         withContext(dispatcher) {
@@ -20,19 +21,24 @@ class Document internal constructor(
     }
 
     internal fun markReady() {
-        if (ended.isCompleted) return
+        if (endCause != null) return
         ready.complete(Unit)
     }
 
     internal fun end(cause: Throwable) {
-        if (!ended.complete(cause)) return
+        if (endCause != null) return
+        endCause = cause
+        ended.complete(Unit)
         ready.completeExceptionally(cause)
     }
 
     /** 只观察这一轮的结束，取消观察不会影响文档。 */
-    suspend fun awaitEnd(): Throwable = ended.await()
+    suspend fun awaitEnd(): Throwable {
+        ended.await()
+        return checkNotNull(endCause)
+    }
 
-    private suspend fun checkActive() {
-        if (ended.isCompleted) throw ended.await()
+    internal fun checkActive() {
+        endCause?.let { throw it }
     }
 }

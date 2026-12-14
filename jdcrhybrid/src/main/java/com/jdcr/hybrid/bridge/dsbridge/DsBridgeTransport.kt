@@ -58,7 +58,7 @@ class DsBridgeTransport(
         require(BridgeProtocol.validName(method))
         return withTimeoutOrNull(timeoutMs) {
             awaitBridgeReady()
-            if (pending.size >= BridgeProtocol.MAX_CALLS) return@withTimeoutOrNull JsReply.Failure("BRIDGE_BUSY")
+            if (pending.size >= BridgeProtocol.MAX_CALLS) return@withTimeoutOrNull JsReply.Failure(JsErrorCode.BRIDGE_BUSY)
             val result = CompletableDeferred<JsReply>()
             pending.add(result)
             var cleanup: (() -> Unit)? = null
@@ -68,7 +68,7 @@ class DsBridgeTransport(
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (_: Exception) {
-                JsReply.Failure("SEND_FAILED")
+                JsReply.Failure(JsErrorCode.SEND_FAILED)
             } finally {
                 pending.remove(result)
                 result.cancel()

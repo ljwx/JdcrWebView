@@ -16,10 +16,13 @@ import com.jdcr.hybrid.router.JsRouter
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
@@ -359,6 +362,156 @@ class HybridLifecycleTest {
         assertFalse(bridge.reply.isCompleted)
     }
 
+    @Test
+    fun evictionPublishesReplacementBeforeResumingWaiters() = verify {
+        val small = PreloadManager(this, capacity = 1, dispatcher = dispatcher)
+        val first = small.preload("a", plain)!!
+        val nested = async(Dispatchers.Unconfined) {
+            first.awaitEnd()
+            small.preload("b", plain)
+        }
+        val second = small.preload("b", plain)
+        assertSame(second, nested.await())
+        assertEquals(2, engines.size)
+        small.close()
+        assertEquals(listOf(1, 1), engines.map { it.destroyCount })
+    }
+
+    @Test
+    fun reentrantPreloadOfAnotherKeyRespectsCapacity() = verify {
+        val small = PreloadManager(this, capacity = 1, dispatcher = dispatcher)
+        val first = small.preload("a", plain)!!
+        launch(Dispatchers.Unconfined) {
+            first.awaitEnd()
+            small.preload("c", plain)
+        }
+        small.preload("b", plain)
+        assertEquals(1, engines.count { it.destroyCount == 0 })
+        small.close()
+        assertTrue(engines.all { it.destroyCount == 1 })
+    }
+
+    @Test
+    fun rejectedAndFailedRequestsPreserveCachedPage() = verify {
+        val small = PreloadManager(this, capacity = 1, dispatcher = dispatcher)
+        val cached = small.preload("a", plain)
+        assertThrows(IllegalArgumentException::class.java) {
+            small.preload("b", PageRequest("denied"))
+        }
+        val error = assertThrows(IllegalStateException::class.java) {
+            small.acquire("a", PageRequest("throw"))
+        }
+        assertEquals("throw failed", error.message)
+        assertEquals(listOf(0, 1, 1), engines.map { it.destroyCount })
+        assertSame(cached, small.acquire("a", plain).document)
+        small.close()
+    }
+
+    @Test
+    fun immediateFailureCleansUpAndLeavesHostAvailableForRetry() = verify {
+        val hybrid = create()
+        val lease = hybrid.attach(Host())
+        for (url in listOf("throw", "callback", "bind")) {
+            val error = assertThrows(IllegalStateException::class.java) {
+                hybrid.load(editor.copy(url = url))
+            }
+            assertEquals("$url failed", error.message)
+            assertEquals(1, bridge.closeCount)
+            assertNull(hybrid.document)
+            assertFalse(lease.isReleased)
+        }
+        val retry = hybrid.load(plain)
+        engine.listener.onPageFinished("local")
+        retry.awaitReady()
+    }
+
+    @Test
+    fun transportConstructionFailureKeepsOldPageAndBinding() = verify {
+        val hybrid = create()
+        val old = hybrid.load(editor)
+        val previous = bridge
+        assertThrows(IllegalStateException::class.java) {
+            hybrid.load(editor.copy(url = "factory"))
+        }
+        assertSame(old, hybrid.document)
+        assertEquals(0, previous.closeCount)
+        previous.ready.complete(Unit)
+        old.awaitReady()
+    }
+
+    @Test
+    fun repeatedReloadClosesEachBridgeOnceAndKeepsEngine() = verify {
+        val hybrid = create()
+        repeat(2) {
+            val document = hybrid.document ?: hybrid.load(editor)
+            val old = bridge
+            old.ready.complete(Unit)
+            document.awaitReady()
+            val pending = async { hybrid.callJs("slow") }
+            old.called.await()
+            hybrid.load(editor)
+            pending.join()
+            assertTrue(pending.isCancelled)
+            assertEquals(1, old.closeCount)
+            assertEquals(0, engine.destroyCount)
+        }
+        bridge.ready.complete(Unit)
+        bridge.reply.complete(JsReply.Success())
+        assertEquals(JsReply.Success(), hybrid.callJs("read"))
+        hybrid.destroy()
+        hybrid.destroy()
+        assertEquals(1, bridge.closeCount)
+        assertEquals(1, engine.destroyCount)
+    }
+
+    @Test
+    fun wrongThreadCannotPartiallyReleaseOrReplaceState() = verify {
+        val hybrid = create()
+        val document = hybrid.load(plain)
+        val owner = engine
+        val lease = hybrid.attach(Host())
+        val cached = pool.preload("a", editor)
+        withContext(Dispatchers.Default) {
+            assertThrows(IllegalStateException::class.java) { hybrid.destroy() }
+            assertThrows(IllegalStateException::class.java) { hybrid.load(editor) }
+            assertThrows(IllegalStateException::class.java) { lease.release() }
+            assertThrows(IllegalStateException::class.java) { pool.close() }
+        }
+        assertSame(document, hybrid.document)
+        assertFalse(lease.isReleased)
+        assertFalse(hybrid.isDestroyed)
+        assertEquals(1, owner.loads)
+        assertSame(cached, pool.acquire("a", editor).document)
+    }
+
+    @Test
+    fun clearOnlyDestroysTheOriginalEntries() = verify {
+        val first = pool.preload("a", editor)!!
+        pool.preload("b", editor)
+        val replacement = async(Dispatchers.Unconfined) {
+            first.awaitEnd()
+            pool.preload("b", editor)
+        }
+        pool.clear()
+        assertSame(replacement.await(), pool.acquire("b", editor).document)
+        assertEquals(listOf(1, 1, 0), engines.map { it.destroyCount })
+    }
+
+    @Test
+    fun closeAttemptsEveryDestroyAndReportsCleanupFailures() = verify {
+        val first = IllegalStateException("first")
+        val second = IllegalStateException("second")
+        pool.preload("a", editor)
+        engine.destroyError = first
+        pool.preload("b", editor)
+        engine.destroyError = second
+        val failure = assertThrows(IllegalStateException::class.java) { pool.close() }
+        assertSame(first, failure)
+        assertSame(second, failure.suppressed.single())
+        pool.close()
+        assertEquals(listOf(1, 1), engines.map { it.destroyCount })
+    }
+
     private fun verify(block: suspend Fixture.() -> Unit) = runBlocking {
         withTimeout(3000) {
             val fixture = Fixture(this)
@@ -374,13 +527,17 @@ class HybridLifecycleTest {
         val dispatcher = coroutineContext[ContinuationInterceptor] as CoroutineDispatcher
         val pool = PreloadManager(this, dispatcher = dispatcher)
         private val instances = mutableListOf<JdcrHybrid>()
+        val engines = mutableListOf<Engine>()
         lateinit var engine: Engine
         lateinit var bridge: Bridge
         var router = JsRouter()
 
         override fun create(): JdcrHybrid {
-            engine = Engine()
-            val backend = HybridBackend(engine, createTransport = { Bridge().also { bridge = it } })
+            engine = Engine().also(engines::add)
+            val backend = HybridBackend(engine, createTransport = { request ->
+                if (request.url == "factory") error("factory failed")
+                Bridge(request.url == "bind").also { bridge = it }
+            }, allowRequest = { it.url != "denied" })
             return JdcrHybrid(backend, router, dispatcher).also { instances.add(it) }
         }
 
@@ -407,11 +564,16 @@ class HybridLifecycleTest {
     private class Engine : WebEngine {
         var loads = 0
         var destroyCount = 0
+        var destroyError: Throwable? = null
         var invalidated: (() -> Unit)? = null
         lateinit var listener: NavigationListener
         override fun loadUrl(url: String, listener: NavigationListener) {
             loads++
             this.listener = listener
+            when (url) {
+                "throw" -> error("throw failed")
+                "callback" -> listener.onPageFailed(url, IllegalStateException("callback failed"))
+            }
         }
 
         override fun stopLoading() = Unit
@@ -422,16 +584,18 @@ class HybridLifecycleTest {
 
         override fun destroy() {
             destroyCount++
+            destroyError?.let { throw it }
         }
     }
 
-    private class Bridge : JsTransport {
+    private class Bridge(private val failBind: Boolean) : JsTransport {
         val ready = CompletableDeferred<Unit>()
         val called = CompletableDeferred<Unit>()
         val reply = CompletableDeferred<JsReply>()
         var closeCount = 0
         lateinit var receive: (JsCall) -> Unit
         override fun bind(onCall: (JsCall) -> Unit) {
+            if (failBind) error("bind failed")
             receive = onCall
         }
 

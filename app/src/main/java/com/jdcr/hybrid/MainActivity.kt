@@ -13,6 +13,7 @@ import com.jdcr.hybrid.android.bridge.BridgeMode
 import com.jdcr.hybrid.android.bridge.WebMessageTransport
 import com.jdcr.hybrid.bridge.JsReply
 import com.jdcr.hybrid.document.Document
+import com.jdcr.hybrid.document.PageRequest
 import com.jdcr.hybrid.host.HostLease
 import com.jdcr.jdcrwebview.R
 import kotlinx.coroutines.CancellationException
@@ -66,8 +67,8 @@ class MainActivity : ComponentActivity() {
             prepare(toggle.isChecked)
             render()
         }
-        onClick(R.id.reload) { navigate(false) }
-        onClick(R.id.plain) { navigate(true) }
+        onClick(R.id.reload) { mount(session.editor) }
+        onClick(R.id.plain) { mount(session.plain) }
         onClick(R.id.send_event) { sendEvent() }
         onClick(R.id.read_title) { readTitle() }
         onClick(R.id.jump) { jump(false) }
@@ -82,7 +83,12 @@ class MainActivity : ComponentActivity() {
 
     private fun prepare(enabled: Boolean) {
         waiter?.cancel()
-        session.prepare(enabled)
+        try {
+            session.prepare(enabled)
+        } catch (error: Exception) {
+            session.status.value = "预加载失败 · 打开时重试（${error.message}）"
+            return
+        }
         val prepared = session.prepared ?: return
         waiter = lifecycleScope.launch {
             prepared.awaitEnd()
@@ -91,19 +97,20 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun mount() {
-        val hybrid = session.open()
-        lease = hybrid.transfer(target)
-        watch(hybrid.document)
-        render()
-    }
-
-    private fun navigate(plain: Boolean) {
-        val hybrid = session.open()
-        lease = hybrid.transfer(target)
-        waiter?.cancel()
-        session.status.value = if (plain) "打开普通页" else "重新加载编辑器"
-        watch(hybrid.load(if (plain) session.plain else session.editor))
+    /** 只换宿主时保留原文档。显式换页时，新引擎直接加载目标页。 */
+    private fun mount(request: PageRequest? = null) {
+        val current = session.hybrid?.takeUnless { it.isDestroyed }
+        try {
+            val hybrid = current ?: session.open(request ?: session.editor)
+            lease = hybrid.transfer(target)
+            if (request != null && current != null) {
+                hybrid.load(request)
+                session.status.value = if (request.bridgeEnable) "重新加载编辑器" else "打开普通页"
+            }
+            watch(hybrid.document)
+        } catch (error: Exception) {
+            session.status.value = "打开失败 · 请重试（${error.message}）"
+        }
         render()
     }
 
@@ -114,11 +121,15 @@ class MainActivity : ComponentActivity() {
                 checkNotNull(document) { "文档已失效" }.awaitReady()
                 if (!document.request.bridgeEnable) session.status.value = "普通页已加载 · 桥已关闭"
                 document.awaitEnd()
-                if (session.hybrid?.document == null) session.status.value = "文档已失效 · 请重载"
+                if (session.hybrid?.document == null) {
+                    session.status.value = "文档已失效 · 请重载"
+                    render()
+                }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
                 session.status.value = "加载失败 · 点击重载重试"
+                render()
             }
         }
     }

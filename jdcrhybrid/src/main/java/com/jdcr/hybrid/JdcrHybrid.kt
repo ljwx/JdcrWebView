@@ -2,9 +2,11 @@ package com.jdcr.hybrid
 
 import com.jdcr.hybrid.bridge.JsReply
 import com.jdcr.hybrid.core.HybridBackend
+import com.jdcr.hybrid.core.OwnerThread
 import com.jdcr.hybrid.document.Document
 import com.jdcr.hybrid.document.DocumentSession
 import com.jdcr.hybrid.document.PageRequest
+import com.jdcr.hybrid.exception.JsErrorCode
 import com.jdcr.hybrid.host.HostLease
 import com.jdcr.hybrid.host.HybridHost
 import com.jdcr.hybrid.router.JsRouter
@@ -19,6 +21,7 @@ class JdcrHybrid(
     private val router: JsRouter = JsRouter(),
     private val dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate
 ) {
+    private val thread = OwnerThread()
     private val engine = backend.engine
     private var currentDocument: DocumentSession? = null
     private var currentLease: HostLease? = null
@@ -33,7 +36,10 @@ class JdcrHybrid(
         engine.setOnInvalidatedListener(::destroy)
     }
 
-    /** 显式 load 总是新建文档。参数检查失败时保留旧文档。 */
+    /**
+     * 显式加载总是新建文档。校验和通信对象构造失败时保留旧文档。
+     * 绑定或加载同步失败时抛出原异常，异步结果由返回的 Document 提供。
+     */
     fun load(request: PageRequest): Document {
         val snapshot = request.copy(allowedMethods = request.allowedMethods?.toSet())
         return startDocument(snapshot)
@@ -42,18 +48,20 @@ class JdcrHybrid(
     private fun startDocument(request: PageRequest): Document {
         checkAvailable()
         check(!changingDocument) { "正在切换文档" }
-        require(backend.allowRequest(request)) { "当前后端拒绝加载此页面" }
-        val factory = if (request.bridgeEnable) {
-            checkNotNull(backend.createTransport) { "当前引擎没有配置 JS 通信实现" }
-        } else null
         changingDocument = true
         try {
-            clearDocument(IllegalStateException("当前网页已被替换"))
-            checkAvailable()
-            val transport = factory?.invoke(request)
-            if (isDestroyed) {
-                transport?.close()
+            require(backend.allowRequest(request)) { "当前后端拒绝加载此页面" }
+            val transport = if (request.bridgeEnable) {
+                val create = checkNotNull(backend.createTransport) { "当前引擎没有配置 JS 通信实现" }
+                create(request)
+            } else null
+            // 构造不注册通信入口，上一轮解绑后才能绑定新桥。
+            try {
+                clearDocument(IllegalStateException("当前网页已被替换"))
                 checkAvailable()
+            } catch (error: Throwable) {
+                transport?.close()
+                throw error
             }
             val session = DocumentSession(
                 request, transport, router, dispatcher, { currentLease }, ::onDocumentFailed
@@ -61,9 +69,12 @@ class JdcrHybrid(
             currentDocument = session
             try {
                 session.start(engine)
-            } catch (error: Exception) {
+            } catch (error: Throwable) {
                 onDocumentFailed(session, error)
+                throw error
             }
+            // 自定义引擎可以在 loadUrl 返回前同步报告失败。
+            session.document.checkActive()
             return session.document
         } finally {
             changingDocument = false
@@ -103,6 +114,7 @@ class JdcrHybrid(
     }
 
     internal fun releaseLease(lease: HostLease) {
+        thread.checkCurrent()
         if (currentLease !== lease) return
         currentLease = null
         val wasChanging = changingHost
@@ -116,19 +128,21 @@ class JdcrHybrid(
     }
 
     internal fun setActive(lease: HostLease, active: Boolean) {
+        thread.checkCurrent()
         if (currentLease === lease && !isDestroyed) engine.setActive(active)
     }
 
     /** 只跟随当前文档，可在领取后、挂载前调用。 */
     suspend fun callJs(method: String, payload: JsonElement = JsonNull): JsReply {
         checkAvailable()
-        val session = currentDocument ?: return JsReply.Failure("NO_DOCUMENT")
+        val session = currentDocument ?: return JsReply.Failure(JsErrorCode.NO_DOCUMENT)
         return session.callJs(method, payload)
     }
 
     internal suspend fun callJs(lease: HostLease, method: String, payload: JsonElement): JsReply {
+        checkAvailable()
         check(currentLease === lease) { "宿主已失效" }
-        val session = currentDocument ?: return JsReply.Failure("NO_DOCUMENT")
+        val session = currentDocument ?: return JsReply.Failure(JsErrorCode.NO_DOCUMENT)
         return lease.duringBinding { session.callJs(method, payload) }
     }
 
@@ -139,6 +153,7 @@ class JdcrHybrid(
     }
 
     private fun onDocumentFailed(session: DocumentSession, error: Throwable) {
+        thread.checkCurrent()
         if (currentDocument !== session) return
         val wasChanging = changingDocument
         changingDocument = true
@@ -160,6 +175,7 @@ class JdcrHybrid(
     }
 
     fun destroy() {
+        thread.checkCurrent()
         if (isDestroyed) return
         isDestroyed = true
         val previous = currentDocument
@@ -176,6 +192,7 @@ class JdcrHybrid(
     }
 
     private fun checkAvailable() {
+        thread.checkCurrent()
         check(!isDestroyed) { "JdcrHybrid 已销毁" }
     }
 }

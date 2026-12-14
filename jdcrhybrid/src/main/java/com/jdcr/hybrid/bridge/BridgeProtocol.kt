@@ -1,5 +1,6 @@
 package com.jdcr.hybrid.bridge
 
+import com.jdcr.hybrid.exception.JsErrorCode
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -70,7 +71,7 @@ internal object BridgeProtocol {
         val error = frame.text("error")
         return when {
             error != null -> JsReply.Failure(error, frame.text("message", 1024))
-            "error" in frame || "value" !in frame -> JsReply.Failure("INVALID_JS_RESULT")
+            "error" in frame || "value" !in frame -> JsReply.Failure(JsErrorCode.INVALID_JS_RESULT)
             else -> JsReply.Success(frame["value"] ?: JsonNull)
         }
     }

@@ -50,20 +50,20 @@ internal class MessageTransport(
         return withTimeoutOrNull(timeoutMs) {
             awaitBridgeReady()
             if (outgoing.size >= BridgeProtocol.MAX_CALLS) {
-                return@withTimeoutOrNull JsReply.Failure("BRIDGE_BUSY")
+                return@withTimeoutOrNull JsReply.Failure(JsErrorCode.BRIDGE_BUSY)
             }
             val id = "native-${++sequence}"
             val raw = BridgeProtocol.encode(session, "call", buildJsonObject {
                 put("id", id)
                 put("method", method)
                 put("args", payload)
-            }) ?: return@withTimeoutOrNull JsReply.Failure("MESSAGE_TOO_LARGE")
+            }) ?: return@withTimeoutOrNull JsReply.Failure(JsErrorCode.MESSAGE_TOO_LARGE)
             val result = CompletableDeferred<JsReply>()
             outgoing[id] = result
             var sent = false
             try {
                 sent = send(raw)
-                if (sent) result.await() else JsReply.Failure("SEND_FAILED")
+                if (sent) result.await() else JsReply.Failure(JsErrorCode.SEND_FAILED)
             } finally {
                 if (outgoing.remove(id) != null && sent && !closed) {
                     send(
@@ -116,9 +116,9 @@ internal class MessageTransport(
         val number = id.toLongOrNull() ?: return
         if (number <= lastReceived || number.toString() != id) return
         lastReceived = number
-        val method = frame.text("method") ?: return respond(id, JsReply.Failure("INVALID_METHOD"))
+        val method = frame.text("method") ?: return respond(id, JsReply.Failure(JsErrorCode.INVALID_METHOD))
         if (incoming.size >= BridgeProtocol.MAX_CALLS) {
-            return respond(id, JsReply.Failure("BRIDGE_BUSY"))
+            return respond(id, JsReply.Failure(JsErrorCode.BRIDGE_BUSY))
         }
         val call = JsCall(method, frame["args"] ?: JsonNull) { result ->
             if (incoming.remove(id) != null && !closed) respond(id, result)
@@ -134,7 +134,7 @@ internal class MessageTransport(
                 ?: BridgeProtocol.encode(
                     session,
                     "result",
-                    BridgeProtocol.result(id, JsReply.Failure("REPLY_TOO_LARGE"))
+                    BridgeProtocol.result(id, JsReply.Failure(JsErrorCode.REPLY_TOO_LARGE))
                 )
         )
     }

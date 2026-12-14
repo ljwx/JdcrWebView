@@ -27,11 +27,15 @@ class SecondActivity : ComponentActivity() {
     }
 
     private fun move(top: Boolean) {
-        upper = top
-        val hybrid = DemoSession.obtain(id, applicationContext).open()
-        lease = hybrid.transfer(if (top) first else second)
-        findViewById<TextView>(R.id.position).text =
-            if (top) "B · 正在上方编辑" else "B · 正在下方编辑"
+        val position = findViewById<TextView>(R.id.position)
+        try {
+            val hybrid = DemoSession.obtain(id, applicationContext).open()
+            lease = hybrid.transfer(if (top) first else second)
+            upper = top
+            position.text = if (top) "B · 正在上方编辑" else "B · 正在下方编辑"
+        } catch (error: Exception) {
+            position.text = "打开失败 · 点击移到上方或下方重试（${error.message}）"
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

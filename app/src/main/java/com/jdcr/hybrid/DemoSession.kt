@@ -64,9 +64,9 @@ internal class DemoSession private constructor(context: Context) {
         status.value = if (enabled) "离屏加载中 · 随时可以打开" else "按需加载 · 打开时创建引擎"
     }
 
-    fun open(): JdcrHybrid {
+    fun open(initialPage: PageRequest = editor): JdcrHybrid {
         hybrid?.takeUnless { it.isDestroyed }?.let { return it }
-        val instance = preloads.acquire(KEY, editor)
+        val instance = preloads.acquire(KEY, initialPage)
         if (prepared == null || prepared !== instance.document) status.value = "现场加载中"
         prepared = null
         hybrid = instance
