@@ -2,6 +2,8 @@ package com.jdcr.hybrid.host
 
 import com.jdcr.hybrid.JdcrHybrid
 import com.jdcr.hybrid.bridge.JsReply
+import com.jdcr.hybrid.core.bestEffort
+import com.jdcr.hybrid.exception.JsErrorCode
 import com.jdcr.hybrid.router.JsRouter
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -25,16 +27,16 @@ class HostLease internal constructor(
         if (isReleased) binding() else unbind = binding
     }
 
-    fun setActive(active: Boolean) {
+    fun setActive(active: Boolean) = bestEffort("调整宿主活跃状态") {
         owner?.setActive(this, active)
     }
 
     suspend fun callJs(method: String, payload: JsonElement = JsonNull): JsReply {
-        return checkNotNull(owner) { "租约已失效" }.callJs(this, method, payload)
+        return owner?.callJs(this, method, payload) ?: JsReply.Failure(JsErrorCode.HOST_UNAVAILABLE)
     }
 
-    internal suspend fun <T> duringBinding(block: suspend () -> T): T = coroutineScope {
-        check(!isReleased) { "租约已失效" }
+    internal suspend fun duringBinding(block: suspend () -> JsReply): JsReply = coroutineScope {
+        if (isReleased) return@coroutineScope JsReply.Failure(JsErrorCode.HOST_UNAVAILABLE)
         val job = coroutineContext.job
         calls.add(job)
         try {
@@ -44,7 +46,7 @@ class HostLease internal constructor(
         }
     }
 
-    fun release() {
+    fun release() = bestEffort("释放宿主") {
         owner?.releaseLease(this)
     }
 

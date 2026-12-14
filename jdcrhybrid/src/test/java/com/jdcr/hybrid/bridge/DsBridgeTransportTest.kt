@@ -36,6 +36,17 @@ class DsBridgeTransportTest {
     }
 
     @Test
+    fun unboundAndInvalidCallsReturnFailures() = runBlocking {
+        val bridge = DsBridgeTransport(Port())
+        assertEquals(JsReply.Failure("BRIDGE_UNAVAILABLE"), bridge.callJs("read"))
+        bridge.bind {}
+        assertEquals(JsReply.Failure("INVALID_METHOD"), bridge.callJs(" "))
+        assertFalse(bridge.emitEvent(""))
+        bridge.close()
+        assertEquals(JsReply.Failure("BRIDGE_UNAVAILABLE"), bridge.callJs("read"))
+    }
+
+    @Test
     fun callbackAdapterAcceptsOnlyTheFirstReply() = runBlocking {
         val port = Port()
         val bridge = DsBridgeTransport(port)

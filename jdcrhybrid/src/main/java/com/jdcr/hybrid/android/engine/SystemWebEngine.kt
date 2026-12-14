@@ -13,6 +13,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.annotation.RequiresApi
+import com.jdcr.hybrid.core.hybridResult
 import com.jdcr.hybrid.engine.NavigationListener
 
 class SystemWebEngine(
@@ -40,8 +41,14 @@ class SystemWebEngine(
     private val application = context.applicationContext
     private val wrapper = MutableContextWrapper(application)
     override val view = WebView(wrapper).apply {
-        settings.configurationSettings()
-        webViewClient = EngineWebViewClient()
+        try {
+            settings.configurationSettings()
+            webViewClient = EngineWebViewClient()
+        } catch (error: Throwable) {
+            // 工厂此时还没有拿到引擎，只有这里能释放已经构造好的 View。
+            hybridResult { destroy() }.onFailure(error::addSuppressed)
+            throw error
+        }
     }
 
     override fun bindHostContext(context: Context) {
@@ -77,8 +84,8 @@ class SystemWebEngine(
     }
 
     override fun setActive(active: Boolean) {
-        checkAvailable()
-        if (this.active == active) return
+        checkMainThread()
+        if (destroyed || rendererGone || this.active == active) return
         if (active) {
             view.onResume()
         } else {

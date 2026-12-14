@@ -29,5 +29,5 @@ internal fun ComponentActivity.onClick(id: Int, action: () -> Unit) {
 
 internal fun ComponentActivity.host(id: Int, label: String): AndroidHost {
     val module = JsModule("screen", mapOf("name" to { JsReply.Success(JsonPrimitive(label)) }))
-    return AndroidHost(findViewById(id), this, JsRouter(module))
+    return AndroidHost(findViewById(id), JsRouter(module))
 }

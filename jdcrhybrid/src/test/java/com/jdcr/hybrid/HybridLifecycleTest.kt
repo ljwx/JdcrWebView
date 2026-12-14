@@ -31,6 +31,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.*
 import org.junit.Test
+import kotlin.concurrent.thread
 import kotlin.coroutines.ContinuationInterceptor
 
 class HybridLifecycleTest {
@@ -54,14 +55,14 @@ class HybridLifecycleTest {
         val first = hybrid.load(plain)
         val stale = engine.listener
         stale.onPageFinished("local")
-        first.awaitReady()
+        assertTrue(first.awaitReady())
         val second = hybrid.load(plain)
         stale.onPageFailed("local", Exception())
         assertSame(second, hybrid.document)
-        assertTrue(runCatching { first.awaitReady() }.isFailure)
+        assertFalse(first.awaitReady())
         assertNull(withTimeoutOrNull(20) { second.awaitReady() })
         engine.listener.onPageFinished("local")
-        second.awaitReady()
+        assertTrue(second.awaitReady())
     }
 
     @Test
@@ -71,7 +72,7 @@ class HybridLifecycleTest {
         val old = engine.listener
         old.onPageStarted("local")
         old.onPageFinished("local")
-        page.awaitReady()
+        assertTrue(page.awaitReady())
         old.onPageStarted("local")
         assertNull(hybrid.document)
         assertFalse(hybrid.isDestroyed)
@@ -82,7 +83,7 @@ class HybridLifecycleTest {
         old.onPageFinished("local")
         engine.listener.onPageStarted("local")
         engine.listener.onPageFinished("local")
-        retry.awaitReady()
+        assertTrue(retry.awaitReady())
         assertSame(retry, hybrid.document)
     }
 
@@ -92,7 +93,7 @@ class HybridLifecycleTest {
         val page = hybrid.load(editor)
         engine.listener.onPageStarted("local")
         bridge.ready.complete(Unit)
-        page.awaitReady()
+        assertTrue(page.awaitReady())
         val call = async { hybrid.callJs("load") }
         bridge.called.await()
         engine.listener.onPageStarted("local")
@@ -110,7 +111,7 @@ class HybridLifecycleTest {
         first.listener.onPageStarted("local")
         first.listener.onPageFinished("local")
         first.listener.onPageStarted("local")
-        val replacement = pool.acquire("editor", editor)
+        val replacement = pool.acquire("editor", editor).getOrThrow()
         assertNotSame(old, replacement.document)
         assertEquals(1, first.destroyCount)
     }
@@ -123,7 +124,7 @@ class HybridLifecycleTest {
         engine.listener.onPageStarted("redirect")
         engine.listener.onPageFinished("redirect")
         engine.listener.onPageFinished("redirect")
-        page.awaitReady()
+        assertTrue(page.awaitReady())
         assertSame(page, hybrid.document)
     }
 
@@ -169,20 +170,20 @@ class HybridLifecycleTest {
         assertSame(first, pool.preload("a", editor))
         engine.listener.onPageFinished("local")
         assertNull(withTimeoutOrNull(20) { first.awaitReady() })
-        val hybrid = pool.acquire("a", editor)
+        val hybrid = pool.acquire("a", editor).getOrThrow()
         assertSame(first, hybrid.document)
         assertFalse(hybrid.emitEvent("hello"))
         bridge.ready.complete(Unit)
-        first.awaitReady()
+        assertTrue(first.awaitReady())
         assertTrue(hybrid.emitEvent("hello"))
         assertEquals(1, engine.loads)
-        assertNotSame(hybrid, pool.acquire("a", editor))
+        assertNotSame(hybrid, pool.acquire("a", editor).getOrThrow())
     }
 
     @Test
     fun disablingPreloadDiscardsOnlyUnclaimedPages() = verify {
         pool.preload("a", editor)
-        val owned = pool.acquire("a", editor)
+        val owned = pool.acquire("a", editor).getOrThrow()
         pool.preload("b", editor)
         val forgotten = engine
         pool.enabled = false
@@ -190,31 +191,31 @@ class HybridLifecycleTest {
         assertEquals(1, forgotten.destroyCount)
         assertNull(pool.preload("c", plain))
         assertSame(forgotten, engine)
-        val fresh = pool.acquire("c", plain)
+        val fresh = pool.acquire("c", plain).getOrThrow()
         pool.close()
         pool.close()
         assertFalse(fresh.isDestroyed)
-        assertTrue(runCatching { pool.acquire("d", editor) }.isFailure)
+        assertTrue(pool.acquire("d", editor).isFailure)
     }
 
     @Test
     fun sameKeyWithDifferentPolicyDoesNotReusePage() = verify {
         pool.preload("a", editor)
         val old = engine
-        pool.acquire("a", editor.copy(allowedMethods = emptySet()))
+        pool.acquire("a", editor.copy(allowedMethods = emptySet())).getOrThrow()
         assertEquals(1, old.destroyCount)
         assertNotSame(old, engine)
     }
 
     @Test
     fun capacityExpiryAndClaimAreIndependent() = verify {
-        val small = PreloadManager(this, 1, 50, dispatcher)
+        val small = PreloadManager(factory, 1, 50, dispatcher)
         try {
             small.preload("a", editor)
             val old = engine
             small.preload("b", editor)
             assertEquals(1, old.destroyCount)
-            val owned = small.acquire("b", editor)
+            val owned = small.acquire("b", editor).getOrThrow()
             small.preload("b", editor)
             val next = engine
             delay(100)
@@ -230,7 +231,7 @@ class HybridLifecycleTest {
         val first = pool.preload("a", plain)!!
         val failed = engine
         engine.listener.onPageFailed("local", IllegalStateException("offline"))
-        assertTrue(runCatching { first.awaitReady() }.isFailure)
+        assertFalse(first.awaitReady())
         val second = pool.preload("a", plain)
         assertNotSame(first, second)
         assertEquals(1, failed.destroyCount)
@@ -242,12 +243,12 @@ class HybridLifecycleTest {
         val doc = hybrid.load(editor)
         val a = Host()
         val b = Host()
-        val lease = hybrid.attach(a)
-        assertSame(lease, hybrid.attach(a))
-        assertTrue(runCatching { hybrid.attach(b) }.isFailure)
-        assertTrue(runCatching { hybrid.transfer(Host(available = false)) }.isFailure)
+        val lease = hybrid.attach(a).getOrThrow()
+        assertSame(lease, hybrid.attach(a).getOrThrow())
+        assertTrue(hybrid.attach(b).isFailure)
+        assertTrue(hybrid.transfer(Host(available = false)).isFailure)
         assertFalse(lease.isReleased)
-        val next = hybrid.transfer(b)
+        val next = hybrid.transfer(b).getOrThrow()
         lease.release()
         assertTrue(hybrid.isAttached)
         assertTrue(lease.isReleased)
@@ -262,13 +263,13 @@ class HybridLifecycleTest {
     @Test
     fun timeoutCanRetryOnSameHostAndEngine() = verify {
         val hybrid = create()
-        val lease = hybrid.attach(Host())
+        val lease = hybrid.attach(Host()).getOrThrow()
         val doc = hybrid.load(plain.copy(startupTimeoutMs = 20))
-        assertTrue(runCatching { doc.awaitReady() }.isFailure)
+        assertFalse(doc.awaitReady())
         assertNull(hybrid.document)
         val retry = hybrid.load(editor)
         bridge.ready.complete(Unit)
-        retry.awaitReady()
+        assertTrue(retry.awaitReady())
         assertEquals(2, engine.loads)
         assertFalse(lease.isReleased)
     }
@@ -280,8 +281,8 @@ class HybridLifecycleTest {
             dispatcher = dispatcher
         )
         val doc = hybrid.load(plain)
-        assertTrue(runCatching { hybrid.load(editor) }.isFailure)
-        assertTrue(runCatching { hybrid.load(PageRequest("other")) }.isFailure)
+        assertTrue(hybrid.load(editor).awaitEnd() is IllegalStateException)
+        assertTrue(hybrid.load(PageRequest("other")).awaitEnd() is IllegalArgumentException)
         assertSame(doc, hybrid.document)
         hybrid.destroy()
     }
@@ -289,13 +290,13 @@ class HybridLifecycleTest {
     @Test
     fun transferCancelsOldHostCallOnly() = verify {
         val hybrid = create()
-        val a = hybrid.attach(Host())
+        val a = hybrid.attach(Host()).getOrThrow()
         val doc = hybrid.load(editor)
         bridge.ready.complete(Unit)
-        doc.awaitReady()
+        assertTrue(doc.awaitReady())
         val pending = async { a.callJs("read") }
         bridge.called.await()
-        val b = hybrid.transfer(Host())
+        val b = hybrid.transfer(Host()).getOrThrow()
         pending.join()
         assertTrue(pending.isCancelled)
         bridge.reply.complete(JsReply.Success())
@@ -306,7 +307,7 @@ class HybridLifecycleTest {
     @Test
     fun changingModeEndsInFlightCallButKeepsHost() = verify {
         val hybrid = create()
-        val lease = hybrid.attach(Host())
+        val lease = hybrid.attach(Host()).getOrThrow()
         hybrid.load(editor)
         bridge.ready.complete(Unit)
         val pending = async { lease.callJs("read") }
@@ -335,11 +336,11 @@ class HybridLifecycleTest {
         router = JsRouter(global)
         val hybrid = create()
         hybrid.load(editor)
-        hybrid.attach(Host(JsRouter(screen)))
+        hybrid.attach(Host(JsRouter(screen))).getOrThrow()
         val photo = bridge.request("ui.photo")
         val content = bridge.request("work.read")
         started.await()
-        hybrid.transfer(Host())
+        hybrid.transfer(Host()).getOrThrow()
         gate.complete(Unit)
         assertEquals("CALL_CANCELLED", (photo.await() as JsReply.Failure).code)
         assertEquals(JsReply.Success(JsonPrimitive("draft")), content.await())
@@ -381,9 +382,9 @@ class HybridLifecycleTest {
     fun rendererInvalidationAndReentrantReleaseCleanUpOnce() = verify {
         val hybrid = create()
         val host = Host(releaseDuringBind = true)
-        assertTrue(runCatching { hybrid.attach(host) }.isFailure)
+        assertTrue(hybrid.attach(host).isFailure)
         assertEquals(1, host.unbound)
-        val lease = hybrid.attach(Host())
+        val lease = hybrid.attach(Host()).getOrThrow()
         hybrid.load(editor)
         engine.invalidated?.invoke()
         hybrid.destroy()
@@ -396,11 +397,11 @@ class HybridLifecycleTest {
     fun finishedDocumentIsEvictedAfterRendererLoss() = verify {
         val prepared = pool.preload("a", editor)!!
         bridge.ready.complete(Unit)
-        prepared.awaitReady()
+        assertTrue(prepared.awaitReady())
         val invalid = engine
         engine.invalidated?.invoke()
         prepared.awaitEnd()
-        val acquired = pool.acquire("a", editor)
+        val acquired = pool.acquire("a", editor).getOrThrow()
         assertNotSame(prepared, acquired.document)
         assertEquals(1, invalid.destroyCount)
     }
@@ -420,7 +421,7 @@ class HybridLifecycleTest {
     @Test
     fun cancellingOneCallerDoesNotCancelTheHostOrPage() = verify {
         val hybrid = create()
-        val lease = hybrid.attach(Host())
+        val lease = hybrid.attach(Host()).getOrThrow()
         val document = hybrid.load(editor)
         bridge.ready.complete(Unit)
         val request = async { lease.callJs("read") }
@@ -440,8 +441,8 @@ class HybridLifecycleTest {
         val result = async { hybrid.callJs("config") }
         bridge.ready.complete(Unit)
         bridge.called.await()
-        hybrid.attach(Host())
-        hybrid.transfer(Host())
+        hybrid.attach(Host()).getOrThrow()
+        hybrid.transfer(Host()).getOrThrow()
         bridge.reply.complete(JsReply.Success(JsonPrimitive(42)))
         assertEquals(JsReply.Success(JsonPrimitive(42)), result.await())
     }
@@ -464,7 +465,7 @@ class HybridLifecycleTest {
 
     @Test
     fun evictionPublishesReplacementBeforeResumingWaiters() = verify {
-        val small = PreloadManager(this, capacity = 1, dispatcher = dispatcher)
+        val small = PreloadManager(factory, capacity = 1, dispatcher = dispatcher)
         val first = small.preload("a", plain)!!
         val nested = async(Dispatchers.Unconfined) {
             first.awaitEnd()
@@ -479,7 +480,7 @@ class HybridLifecycleTest {
 
     @Test
     fun reentrantPreloadOfAnotherKeyRespectsCapacity() = verify {
-        val small = PreloadManager(this, capacity = 1, dispatcher = dispatcher)
+        val small = PreloadManager(factory, capacity = 1, dispatcher = dispatcher)
         val first = small.preload("a", plain)!!
         launch(Dispatchers.Unconfined) {
             first.awaitEnd()
@@ -493,28 +494,24 @@ class HybridLifecycleTest {
 
     @Test
     fun rejectedAndFailedRequestsPreserveCachedPage() = verify {
-        val small = PreloadManager(this, capacity = 1, dispatcher = dispatcher)
+        val small = PreloadManager(factory, capacity = 1, dispatcher = dispatcher)
         val cached = small.preload("a", plain)
-        assertThrows(IllegalArgumentException::class.java) {
-            small.preload("b", PageRequest("denied"))
-        }
-        val error = assertThrows(IllegalStateException::class.java) {
-            small.acquire("a", PageRequest("throw"))
-        }
-        assertEquals("throw failed", error.message)
+        assertNull(small.preload("b", PageRequest("denied")))
+        val error = small.acquire("a", PageRequest("throw")).exceptionOrNull()
+        assertEquals("throw failed", error?.message)
         assertEquals(listOf(0, 1, 1), engines.map { it.destroyCount })
-        assertSame(cached, small.acquire("a", plain).document)
+        assertSame(cached, small.acquire("a", plain).getOrThrow().document)
         small.close()
     }
 
     @Test
     fun immediateFailureCleansUpAndLeavesHostAvailableForRetry() = verify {
         val hybrid = create()
-        val lease = hybrid.attach(Host())
+        val lease = hybrid.attach(Host()).getOrThrow()
         for (url in listOf("throw", "callback", "bind")) {
-            val error = assertThrows(IllegalStateException::class.java) {
-                hybrid.load(editor.copy(url = url))
-            }
+            val failed = hybrid.load(editor.copy(url = url))
+            val error = failed.awaitEnd()
+            assertFalse(failed.awaitReady())
             assertEquals("$url failed", error.message)
             assertEquals(1, bridge.closeCount)
             assertNull(hybrid.document)
@@ -522,7 +519,7 @@ class HybridLifecycleTest {
         }
         val retry = hybrid.load(plain)
         engine.listener.onPageFinished("local")
-        retry.awaitReady()
+        assertTrue(retry.awaitReady())
     }
 
     @Test
@@ -530,13 +527,11 @@ class HybridLifecycleTest {
         val hybrid = create()
         val old = hybrid.load(editor)
         val previous = bridge
-        assertThrows(IllegalStateException::class.java) {
-            hybrid.load(editor.copy(url = "factory"))
-        }
+        assertEquals("factory failed", hybrid.load(editor.copy(url = "factory")).awaitEnd().message)
         assertSame(old, hybrid.document)
         assertEquals(0, previous.closeCount)
         previous.ready.complete(Unit)
-        old.awaitReady()
+        assertTrue(old.awaitReady())
     }
 
     @Test
@@ -546,7 +541,7 @@ class HybridLifecycleTest {
             val document = hybrid.document ?: hybrid.load(editor)
             val old = bridge
             old.ready.complete(Unit)
-            document.awaitReady()
+            assertTrue(document.awaitReady())
             val pending = async { hybrid.callJs("slow") }
             old.called.await()
             hybrid.load(editor)
@@ -569,19 +564,22 @@ class HybridLifecycleTest {
         val hybrid = create()
         val document = hybrid.load(plain)
         val owner = engine
-        val lease = hybrid.attach(Host())
+        val lease = hybrid.attach(Host()).getOrThrow()
         val cached = pool.preload("a", editor)
         withContext(Dispatchers.Default) {
-            assertThrows(IllegalStateException::class.java) { hybrid.destroy() }
-            assertThrows(IllegalStateException::class.java) { hybrid.load(editor) }
-            assertThrows(IllegalStateException::class.java) { lease.release() }
-            assertThrows(IllegalStateException::class.java) { pool.close() }
+            hybrid.destroy()
+            assertTrue(hybrid.load(editor).awaitEnd() is IllegalStateException)
+            assertTrue(hybrid.attach(Host()).isFailure)
+            assertEquals(JsReply.Failure("WRONG_THREAD"), hybrid.callJs("read"))
+            assertFalse(hybrid.emitEvent("event"))
+            lease.release()
+            pool.close()
         }
         assertSame(document, hybrid.document)
         assertFalse(lease.isReleased)
         assertFalse(hybrid.isDestroyed)
         assertEquals(1, owner.loads)
-        assertSame(cached, pool.acquire("a", editor).document)
+        assertSame(cached, pool.acquire("a", editor).getOrThrow().document)
     }
 
     @Test
@@ -593,23 +591,144 @@ class HybridLifecycleTest {
             pool.preload("b", editor)
         }
         pool.clear()
-        assertSame(replacement.await(), pool.acquire("b", editor).document)
+        assertSame(replacement.await(), pool.acquire("b", editor).getOrThrow().document)
         assertEquals(listOf(1, 1, 0), engines.map { it.destroyCount })
     }
 
     @Test
-    fun closeAttemptsEveryDestroyAndReportsCleanupFailures() = verify {
+    fun closeAttemptsEveryDestroyDespiteCleanupFailures() = verify {
         val first = IllegalStateException("first")
         val second = IllegalStateException("second")
         pool.preload("a", editor)
         engine.destroyError = first
         pool.preload("b", editor)
         engine.destroyError = second
-        val failure = assertThrows(IllegalStateException::class.java) { pool.close() }
-        assertSame(first, failure)
-        assertSame(second, failure.suppressed.single())
+        pool.close()
         pool.close()
         assertEquals(listOf(1, 1), engines.map { it.destroyCount })
+    }
+
+    @Test
+    fun invalidInputPreservesOldPageAndFailedAcquireAllowsReopening() = verify {
+        val hybrid = create()
+        val old = hybrid.load(plain)
+        assertTrue(hybrid.load(PageRequest(" ")).awaitEnd() is IllegalArgumentException)
+        assertSame(old, hybrid.document)
+        hybrid.destroy()
+        assertTrue(hybrid.load(plain).awaitEnd() is IllegalStateException)
+        assertTrue(hybrid.attach(Host()).isFailure)
+        assertTrue(pool.acquire("a", PageRequest("callback")).isFailure)
+        assertEquals(1, engine.destroyCount)
+        val next = pool.acquire("a", plain).getOrThrow()
+        engine.listener.onPageFinished("local")
+        assertTrue(next.document!!.awaitReady())
+    }
+
+    @Test
+    fun lateAndInvalidCallsDoNotSendOrCancelValidWork() = verify {
+        val hybrid = create()
+        val lease = hybrid.attach(Host()).getOrThrow()
+        hybrid.load(editor)
+        bridge.ready.complete(Unit)
+        val pending = async { hybrid.callJsLatest("editor", "valid") }
+        bridge.called.await()
+        assertEquals(JsReply.Failure("INVALID_METHOD"), hybrid.callJsLatest("editor", " "))
+        assertEquals(JsReply.Failure("INVALID_KEY"), hybrid.callJsLatest("", "read"))
+        assertFalse(hybrid.emitEvent(" "))
+        assertTrue(pending.isActive)
+        bridge.reply.complete(JsReply.Success())
+        assertEquals(JsReply.Success(), pending.await())
+        lease.release()
+        assertEquals(JsReply.Failure("HOST_UNAVAILABLE"), lease.callJs("read"))
+        hybrid.destroy()
+        assertEquals(JsReply.Failure("NO_DOCUMENT"), hybrid.callJs("read"))
+        assertFalse(hybrid.emitEvent("event"))
+    }
+
+    @Test
+    fun diagnosticsFailureDoesNotEscapeTheRouter() = verify {
+        val routes = JsRouter(
+            JsModule("demo", mapOf("fail" to { error("handler") })),
+            jsToNativeError = { error("diagnostics") }
+        )
+        assertEquals("50002", (routes.dispatch("demo.fail") as JsReply.Failure).code)
+    }
+
+    @Test
+    fun failedBindReleasesLeaseAndNextHostCanAttach() = verify {
+        val hybrid = create()
+        val broken = object : HybridHost {
+            override fun prepare(engine: WebEngine) = this
+            override fun isSameTarget(other: HybridHost) = this === other
+            override fun bind(engine: WebEngine, lease: HostLease): () -> Unit = error("failed bind")
+        }
+        assertEquals("failed bind", hybrid.attach(broken).exceptionOrNull()?.message)
+        assertFalse(hybrid.isAttached)
+        assertTrue(hybrid.attach(Host()).isSuccess)
+    }
+
+    @Test
+    fun failedFactoryDoesNotDisplaceCachedInstance() = verify {
+        val failure = IllegalStateException("WebView unavailable")
+        var available = true
+        val manager = PreloadManager(HybridFactory {
+            if (available) factory.create() else Result.failure(failure)
+        }, capacity = 1, dispatcher = dispatcher)
+        try {
+            val page = manager.preload("a", plain)!!
+            available = false
+            assertNull(manager.preload("b", plain))
+            assertSame(failure, manager.acquire("b", plain).exceptionOrNull())
+            assertSame(page, manager.acquire("a", plain).getOrThrow().document)
+        } finally {
+            manager.close()
+        }
+    }
+
+    @Test
+    fun backgroundNavigationAndInvalidationUseOwnerThread() = verify {
+        val hybrid = create()
+        val page = hybrid.load(plain)
+        val listener = engine.listener
+        val failure = IllegalStateException("offline")
+        withContext(Dispatchers.Default) { listener.onPageFailed("local", failure) }
+        assertFalse(page.awaitReady())
+        assertSame(failure, page.awaitEnd())
+        assertNull(hybrid.document)
+
+        val next = hybrid.load(plain)
+        val current = engine.listener
+        withContext(Dispatchers.Default) {
+            current.onPageStarted("local")
+            current.onPageFinished("local")
+        }
+        assertTrue(next.awaitReady())
+        val invalidated = engine.invalidated!!
+        withContext(Dispatchers.Default) { invalidated() }
+        next.awaitEnd()
+        assertTrue(hybrid.isDestroyed)
+        assertEquals(1, engine.destroyCount)
+    }
+
+    @Test
+    fun queuedCallbacksCannotTargetNewHostOrDocument() = verify {
+        val hybrid = create()
+        val module = JsModule("screen", mapOf("name" to { JsReply.Success() }))
+        hybrid.attach(Host(JsRouter(module))).getOrThrow()
+        hybrid.load(editor)
+        val old = engine.listener
+        val incoming = bridge
+        lateinit var reply: CompletableDeferred<JsReply>
+        // 等待后台线程投递完毕，当前 UI 线程尚未处理队列。
+        thread { reply = incoming.request("screen.name") }.join()
+        hybrid.transfer(Host(JsRouter(module))).getOrThrow()
+        assertEquals(JsReply.Failure("HOST_UNAVAILABLE"), reply.await())
+
+        thread { old.onPageFailed("local", IllegalStateException("stale")) }.join()
+        val next = hybrid.load(plain)
+        engine.listener.onPageFinished("local")
+        assertTrue(next.awaitReady())
+        assertSame(next, hybrid.document)
     }
 
     private fun verify(block: suspend Fixture.() -> Unit) = runBlocking {
@@ -623,16 +742,17 @@ class HybridLifecycleTest {
         }
     }
 
-    private class Fixture(scope: CoroutineScope) : HybridFactory, CoroutineScope by scope {
+    private class Fixture(scope: CoroutineScope) : CoroutineScope by scope {
         val dispatcher = coroutineContext[ContinuationInterceptor] as CoroutineDispatcher
-        val pool = PreloadManager(this, dispatcher = dispatcher)
+        val factory = HybridFactory { Result.success(create()) }
+        val pool = PreloadManager(factory, dispatcher = dispatcher)
         private val instances = mutableListOf<JdcrHybrid>()
         val engines = mutableListOf<Engine>()
         lateinit var engine: Engine
         lateinit var bridge: Bridge
         var router = JsRouter()
 
-        override fun create(): JdcrHybrid {
+        fun create(): JdcrHybrid {
             engine = Engine().also(engines::add)
             val backend = HybridBackend(engine, createTransport = { request ->
                 if (request.url == "factory") error("factory failed")
@@ -653,7 +773,7 @@ class HybridLifecycleTest {
         val releaseDuringBind: Boolean = false
     ) : HybridHost {
         var unbound = 0
-        override fun checkAvailable(engine: WebEngine) = check(available)
+        override fun prepare(engine: WebEngine) = takeIf { available }
         override fun isSameTarget(other: HybridHost) = other === this
         override fun bind(engine: WebEngine, lease: HostLease): () -> Unit {
             if (releaseDuringBind) lease.release()

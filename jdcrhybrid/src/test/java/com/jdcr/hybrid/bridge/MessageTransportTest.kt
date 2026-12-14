@@ -45,6 +45,16 @@ class MessageTransportTest {
     private val transport = MessageTransport(channel, "new", 1000).apply { bind { calls.add(it) } }
 
     @Test
+    fun invalidInputAndLateCallsDoNotReachTheChannel() = runBlocking {
+        channel.frame("hello")
+        assertEquals(JsReply.Failure("INVALID_METHOD"), transport.callJs(" "))
+        assertFalse(transport.emitEvent(" "))
+        transport.close()
+        assertEquals(JsReply.Failure("BRIDGE_UNAVAILABLE"), transport.callJs("read"))
+        assertEquals(1, channel.sent.size)
+    }
+
+    @Test
     fun invalidAndStaleFramesNeverDispatch() {
         channel.frame("call")
         assertFalse(transport.emitEvent("hello"))

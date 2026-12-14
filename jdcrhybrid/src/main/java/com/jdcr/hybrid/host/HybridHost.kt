@@ -6,18 +6,12 @@ import com.jdcr.hybrid.router.JsRouter
 interface HybridHost {
     val router: JsRouter? get() = null
 
-    /**
-     * 在替换现有宿主之前检查挂载条件。
-     */
-    fun checkAvailable(engine: WebEngine)
+    /** 在旧宿主释放前确定本次挂载目标。不可用时返回 null，保留旧挂载。 */
+    fun prepare(engine: WebEngine): HybridHost?
 
-    /**
-     * 判断两个宿主是否对应同一个挂载目标。
-     */
+    /** 比较两次预检查确定的目标。 */
     fun isSameTarget(other: HybridHost): Boolean
 
-    /**
-     * 挂载渲染引擎，并返回解除挂载的方法。
-     */
-    fun bind(engine: WebEngine, lease: HostLease): () -> Unit
+    /** 绑定成功返回解绑函数。绑定中途失效时先回滚，再返回 null。 */
+    fun bind(engine: WebEngine, lease: HostLease): (() -> Unit)?
 }

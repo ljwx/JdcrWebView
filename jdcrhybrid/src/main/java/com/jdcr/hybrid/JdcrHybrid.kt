@@ -3,6 +3,8 @@ package com.jdcr.hybrid
 import com.jdcr.hybrid.bridge.JsReply
 import com.jdcr.hybrid.core.HybridBackend
 import com.jdcr.hybrid.core.OwnerThread
+import com.jdcr.hybrid.core.bestEffort
+import com.jdcr.hybrid.core.hybridResult
 import com.jdcr.hybrid.document.Document
 import com.jdcr.hybrid.document.DocumentSession
 import com.jdcr.hybrid.document.PageRequest
@@ -21,9 +23,10 @@ class JdcrHybrid(
     private val router: JsRouter = JsRouter(),
     private val dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate
 ) {
-    private val thread = OwnerThread()
+    private val thread = OwnerThread(dispatcher)
     private val engine = backend.engine
     private var currentDocument: DocumentSession? = null
+    @Volatile
     private var currentLease: HostLease? = null
     private var changingDocument = false
     private var changingHost = false
@@ -33,19 +36,23 @@ class JdcrHybrid(
     val document: Document? get() = currentDocument?.document
 
     init {
-        engine.setOnInvalidatedListener(::destroy)
+        engine.setOnInvalidatedListener { thread.dispatch(::destroy) }
     }
 
     /**
-     * 显式加载总是新建文档。校验和通信对象构造失败时保留旧文档。
-     * 绑定或加载同步失败时抛出原异常，异步结果由返回的 Document 提供。
+     * 返回本轮句柄，启动失败和异步失败都由 awaitReady / awaitEnd 观察。
+     * 校验或构造新桥失败时保留旧文档，此时返回的失败句柄与当前文档不同。
      */
     fun load(request: PageRequest): Document {
         val snapshot = request.copy(allowedMethods = request.allowedMethods?.toSet())
-        return startDocument(snapshot)
+        val document = Document(snapshot, dispatcher)
+        hybridResult { startDocument(document) }.onFailure(document::end)
+        return document
     }
 
-    private fun startDocument(request: PageRequest): Document {
+    private fun startDocument(document: Document) {
+        val request = document.request
+        request.validate()
         checkAvailable()
         check(!changingDocument) { "正在切换文档" }
         changingDocument = true
@@ -64,7 +71,7 @@ class JdcrHybrid(
                 throw error
             }
             val session = DocumentSession(
-                request, transport, router, dispatcher, { currentLease }, ::onDocumentFailed
+                document, transport, router, thread, { currentLease }, ::onDocumentFailed
             )
             currentDocument = session
             try {
@@ -73,37 +80,35 @@ class JdcrHybrid(
                 onDocumentFailed(session, error)
                 throw error
             }
-            // 自定义引擎可以在 loadUrl 返回前同步报告失败。
-            session.document.checkActive()
-            return session.document
         } finally {
             changingDocument = false
         }
     }
 
-    /** 同一目标重复挂载返回原租约。切换目标需明确调用 transfer。 */
-    fun attach(host: HybridHost): HostLease = mount(host, false)
+    /** 同一目标重复挂载返回原租约。其他目标需使用 transfer。 */
+    fun attach(host: HybridHost): Result<HostLease> = mount(host, false)
 
-    fun transfer(host: HybridHost): HostLease = mount(host, true)
+    fun transfer(host: HybridHost): Result<HostLease> = mount(host, true)
 
-    private fun mount(host: HybridHost, transfer: Boolean): HostLease {
+    private fun mount(host: HybridHost, transfer: Boolean): Result<HostLease> = hybridResult {
         checkAvailable()
         check(!changingHost) { "正在切换宿主" }
         changingHost = true
         try {
-            host.checkAvailable(engine)
+            val target = checkNotNull(host.prepare(engine)) { "宿主不可用" }
             currentLease?.let {
-                if (it.matches(host)) return it
+                if (it.matches(target)) return@hybridResult it
                 check(transfer) { "已有宿主，请使用 transfer" }
                 releaseLease(it)
             }
             checkAvailable()
-            val lease = HostLease(this, host)
+            val lease = HostLease(this, target)
             currentLease = lease
             try {
-                lease.setBinding(host.bind(engine, lease))
+                val unbind = checkNotNull(target.bind(engine, lease)) { "挂载过程中目标已失效" }
+                lease.setBinding(unbind)
                 check(!lease.isReleased) { "挂载过程中宿主已释放" }
-                return lease
+                lease
             } catch (error: Throwable) {
                 releaseLease(lease)
                 throw error
@@ -134,7 +139,7 @@ class JdcrHybrid(
 
     /** 只跟随当前文档，可在领取后、挂载前调用。 */
     suspend fun callJs(method: String, payload: JsonElement = JsonNull): JsReply {
-        checkAvailable()
+        if (!thread.isCurrent) return JsReply.Failure(JsErrorCode.WRONG_THREAD)
         val session = currentDocument ?: return JsReply.Failure(JsErrorCode.NO_DOCUMENT)
         return session.callJs(method, payload)
     }
@@ -144,23 +149,22 @@ class JdcrHybrid(
      * 适合切换内容。取消等待无法撤销已发生的网页操作，不要用于必须完成的保存。
      */
     suspend fun callJsLatest(key: String, method: String, payload: JsonElement = JsonNull): JsReply {
-        checkAvailable()
-        require(key.isNotBlank()) { "调用 key 不能为空" }
+        if (!thread.isCurrent) return JsReply.Failure(JsErrorCode.WRONG_THREAD)
+        if (key.isBlank()) return JsReply.Failure(JsErrorCode.INVALID_KEY)
         val session = currentDocument ?: return JsReply.Failure(JsErrorCode.NO_DOCUMENT)
         return session.callJs(method, payload, key)
     }
 
     internal suspend fun callJs(lease: HostLease, method: String, payload: JsonElement): JsReply {
-        checkAvailable()
-        check(currentLease === lease) { "宿主已失效" }
+        if (!thread.isCurrent) return JsReply.Failure(JsErrorCode.WRONG_THREAD)
+        if (currentLease !== lease) return JsReply.Failure(JsErrorCode.HOST_UNAVAILABLE)
         val session = currentDocument ?: return JsReply.Failure(JsErrorCode.NO_DOCUMENT)
         return lease.duringBinding { session.callJs(method, payload) }
     }
 
     /** 返回 true 表示已提交给桥，网页无需回包。 */
     fun emitEvent(name: String, payload: JsonElement = JsonNull): Boolean {
-        checkAvailable()
-        return currentDocument?.emitEvent(name, payload) ?: false
+        return thread.isCurrent && currentDocument?.emitEvent(name, payload) == true
     }
 
     private fun onDocumentFailed(session: DocumentSession, error: Throwable) {
@@ -169,7 +173,7 @@ class JdcrHybrid(
         val wasChanging = changingDocument
         changingDocument = true
         try {
-            clearDocument(error)
+            bestEffort("清理失败文档") { clearDocument(error) }
         } finally {
             changingDocument = wasChanging
         }
@@ -185,9 +189,9 @@ class JdcrHybrid(
         }
     }
 
-    fun destroy() {
+    fun destroy() = bestEffort("销毁引擎") {
         thread.checkCurrent()
-        if (isDestroyed) return
+        if (isDestroyed) return@bestEffort
         isDestroyed = true
         val previous = currentDocument
         currentDocument = null

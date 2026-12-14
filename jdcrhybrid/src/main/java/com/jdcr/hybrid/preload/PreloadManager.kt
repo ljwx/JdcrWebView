@@ -3,6 +3,9 @@ package com.jdcr.hybrid.preload
 import com.jdcr.hybrid.JdcrHybrid
 import com.jdcr.hybrid.core.HybridFactory
 import com.jdcr.hybrid.core.OwnerThread
+import com.jdcr.hybrid.core.bestEffort
+import com.jdcr.hybrid.core.hybridResult
+import com.jdcr.hybrid.core.warn
 import com.jdcr.hybrid.document.Document
 import com.jdcr.hybrid.document.PageRequest
 import kotlinx.coroutines.CoroutineDispatcher
@@ -28,14 +31,13 @@ class PreloadManager(
         }
     }
 
-    private val thread = OwnerThread()
+    private val thread = OwnerThread(dispatcher)
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val entries = linkedMapOf<String, Entry>()
     private var closed = false
     var enabled = true
         set(value) {
-            thread.checkCurrent()
-            check(!closed) { "预加载管理器已关闭" }
+            if (!thread.isCurrent || closed) return
             field = value
             if (!value) clear()
         }
@@ -44,8 +46,11 @@ class PreloadManager(
         require(capacity > 0 && ttlMs > 0) { "容量与有效期必须大于 0" }
     }
 
-    /** 重复请求共享同一轮加载。关闭预加载时不创建引擎。 */
-    fun preload(key: String, request: PageRequest): Document? {
+    /** 预加载可跳过。未启用或启动失败时返回 null，打开时可以再尝试领取。 */
+    fun preload(key: String, request: PageRequest): Document? =
+        hybridResult { prepare(key, request) }.onFailure { warn("预加载", it) }.getOrNull()
+
+    private fun prepare(key: String, request: PageRequest): Document? {
         checkKey(key)
         if (!enabled) return null
         usable(key, request)?.let { return it.document }
@@ -72,18 +77,18 @@ class PreloadManager(
     }
 
     /** 直接转移所有权，包括仍在启动的实例。未命中时现场创建并加载。 */
-    fun acquire(key: String, request: PageRequest): JdcrHybrid {
+    fun acquire(key: String, request: PageRequest): Result<JdcrHybrid> = hybridResult {
         checkKey(key)
         usable(key, request)?.let { entry ->
             entries.remove(key)
             entry.watcher.cancel()
-            return entry.hybrid
+            return@hybridResult entry.hybrid
         }
         val (hybrid, document) = create(request)
         try {
             invalidate(key)
             document.checkActive()
-            return hybrid
+            hybrid
         } catch (error: Throwable) {
             hybrid.destroy()
             throw error
@@ -95,9 +100,10 @@ class PreloadManager(
     }
 
     private fun create(request: PageRequest): Pair<JdcrHybrid, Document> {
-        val hybrid = factory.create()
+        val hybrid = factory.create().getOrThrow()
         try {
             val document = hybrid.load(request)
+            document.checkActive()
             check(!closed) { "预加载管理器已关闭" }
             return hybrid to document
         } catch (error: Throwable) {
@@ -106,29 +112,21 @@ class PreloadManager(
         }
     }
 
-    fun invalidate(key: String) {
+    fun invalidate(key: String) = bestEffort("移除预加载") {
         thread.checkCurrent()
         entries.remove(key)?.destroy()
     }
 
-    fun clear() {
+    fun clear() = bestEffort("清空预加载") {
         thread.checkCurrent()
         val removed = entries.values.toList()
         entries.clear()
-        var failure: Throwable? = null
-        for (entry in removed) {
-            try {
-                entry.destroy()
-            } catch (error: Throwable) {
-                if (failure == null) failure = error else failure.addSuppressed(error)
-            }
-        }
-        failure?.let { throw it }
+        removed.forEach { it.destroy() }
     }
 
-    fun close() {
+    fun close() = bestEffort("关闭预加载管理器") {
         thread.checkCurrent()
-        if (closed) return
+        if (closed) return@bestEffort
         closed = true
         scope.cancel()
         clear()

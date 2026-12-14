@@ -50,7 +50,7 @@ internal class DemoSession private constructor(context: Context) {
         private set
 
     fun select(mode: BridgeMode) {
-        check(hybrid == null)
+        if (hybrid != null) return
         preloads.clear()
         prepared = null
         this.mode = mode
@@ -61,12 +61,16 @@ internal class DemoSession private constructor(context: Context) {
         val next = preloads.preload(KEY, editor)
         if (next != null && prepared === next) return
         prepared = next
-        status.value = if (enabled) "离屏加载中 · 随时可以打开" else "按需加载 · 打开时创建引擎"
+        status.value = when {
+            !enabled -> "按需加载 · 打开时创建引擎"
+            next == null -> "预加载失败 · 打开时重试"
+            else -> "离屏加载中 · 随时可以打开"
+        }
     }
 
-    fun open(initialPage: PageRequest = editor): JdcrHybrid {
+    fun open(initialPage: PageRequest = editor): JdcrHybrid? {
         hybrid?.takeUnless { it.isDestroyed }?.let { return it }
-        val instance = preloads.acquire(KEY, initialPage)
+        val instance = preloads.acquire(KEY, initialPage).getOrNull() ?: return null
         if (prepared == null || prepared !== instance.document) status.value = "现场加载中"
         prepared = null
         hybrid = instance

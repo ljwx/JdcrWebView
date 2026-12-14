@@ -1,6 +1,7 @@
 package com.jdcr.hybrid.router
 
 import com.jdcr.hybrid.bridge.JsReply
+import com.jdcr.hybrid.core.bestEffort
 import com.jdcr.hybrid.exception.JsErrorCode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
@@ -45,7 +46,8 @@ class JsRouter(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            jsToNativeError(e)
+            // 诊断回调失败也要给网页返回本次业务错误。
+            bestEffort("上报 JS 调用错误") { jsToNativeError(e) }
             JsReply.Failure(JsErrorCode.INNER_EXCEPTION, "JS调用原生内部异常")
         }
     }

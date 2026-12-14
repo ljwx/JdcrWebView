@@ -4,6 +4,7 @@ import com.jdcr.hybrid.bridge.BridgeProtocol
 import com.jdcr.hybrid.bridge.JsCall
 import com.jdcr.hybrid.bridge.JsReply
 import com.jdcr.hybrid.bridge.JsTransport
+import com.jdcr.hybrid.core.hybridResult
 import com.jdcr.hybrid.exception.JsErrorCode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -19,6 +20,7 @@ class DsBridgeTransport(
     private val pending = mutableSetOf<CompletableDeferred<JsReply>>()
     private var unbind: (() -> Unit)? = null
     private var bound = false
+    @Volatile
     private var closed = false
 
     init {
@@ -55,7 +57,8 @@ class DsBridgeTransport(
     }
 
     override suspend fun callJs(method: String, payload: JsonElement): JsReply {
-        require(BridgeProtocol.validName(method))
+        if (!BridgeProtocol.validName(method)) return JsReply.Failure(JsErrorCode.INVALID_METHOD)
+        if (closed || !bound || ready.isCancelled) return JsReply.Failure(JsErrorCode.BRIDGE_UNAVAILABLE)
         return withTimeoutOrNull(timeoutMs) {
             awaitBridgeReady()
             if (pending.size >= BridgeProtocol.MAX_CALLS) return@withTimeoutOrNull JsReply.Failure(JsErrorCode.BRIDGE_BUSY)
@@ -78,9 +81,8 @@ class DsBridgeTransport(
     }
 
     override fun emitEvent(name: String, payload: JsonElement): Boolean {
-        require(BridgeProtocol.validName(name))
-        if (closed || !ready.isCompleted || ready.isCancelled) return false
-        return port.emitEvent(name, payload)
+        if (closed || !ready.isCompleted || ready.isCancelled || !BridgeProtocol.validName(name)) return false
+        return hybridResult { port.emitEvent(name, payload) }.getOrDefault(false)
     }
 
     override fun close() {

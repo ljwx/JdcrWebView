@@ -46,7 +46,8 @@ internal class MessageTransport(
     }
 
     override suspend fun callJs(method: String, payload: JsonElement): JsReply {
-        require(BridgeProtocol.validName(method)) { "无效 JS 方法名" }
+        if (!BridgeProtocol.validName(method)) return JsReply.Failure(JsErrorCode.INVALID_METHOD)
+        if (closed || listener == null || ready.isCancelled) return JsReply.Failure(JsErrorCode.BRIDGE_UNAVAILABLE)
         return withTimeoutOrNull(timeoutMs) {
             awaitBridgeReady()
             if (outgoing.size >= BridgeProtocol.MAX_CALLS) {
@@ -78,8 +79,7 @@ internal class MessageTransport(
     }
 
     override fun emitEvent(name: String, payload: JsonElement): Boolean {
-        require(BridgeProtocol.validName(name)) { "无效事件名" }
-        if (closed || !ready.isCompleted) return false
+        if (closed || !ready.isCompleted || ready.isCancelled || !BridgeProtocol.validName(name)) return false
         return send(BridgeProtocol.encode(session, "event", buildJsonObject {
             put("name", name)
             put("value", payload)

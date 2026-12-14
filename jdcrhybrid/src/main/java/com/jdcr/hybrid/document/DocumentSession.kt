@@ -4,6 +4,8 @@ import com.jdcr.hybrid.bridge.BridgeProtocol
 import com.jdcr.hybrid.bridge.JsCall
 import com.jdcr.hybrid.bridge.JsReply
 import com.jdcr.hybrid.bridge.JsTransport
+import com.jdcr.hybrid.core.OwnerThread
+import com.jdcr.hybrid.core.hybridResult
 import com.jdcr.hybrid.engine.NavigationListener
 import com.jdcr.hybrid.engine.WebEngine
 import com.jdcr.hybrid.exception.JsErrorCode
@@ -11,7 +13,6 @@ import com.jdcr.hybrid.host.HostLease
 import com.jdcr.hybrid.router.JsRouter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -26,15 +27,15 @@ import kotlinx.serialization.json.JsonElement
 
 /** 每轮加载独立拥有启动时限、桥、监听器及调用任务。 */
 internal class DocumentSession(
-    private val request: PageRequest,
+    val document: Document,
     private val transport: JsTransport?,
     private val router: JsRouter,
-    dispatcher: CoroutineDispatcher,
+    private val thread: OwnerThread,
     private val currentLease: () -> HostLease?,
     private val onFailure: (DocumentSession, Throwable) -> Unit
 ) {
-    val document = Document(request, dispatcher)
-    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+    private val request = document.request
+    private val scope = CoroutineScope(SupervisorJob() + thread.dispatcher)
     private val pageFinished = CompletableDeferred<Unit>()
     private var closed = false
     private var ready = false
@@ -43,27 +44,31 @@ internal class DocumentSession(
     private val navigationListener = object : NavigationListener {
         private var started = false
 
-        override fun onPageStarted(url: String) {
-            if (closed) return
+        override fun onPageStarted(url: String) = thread.dispatch {
+            if (closed) return@dispatch
             // 首次加载允许重定向。桥可能在 onPageFinished 前就已允许业务调用。
             if (pageFinished.isCompleted || (started && ready)) {
                 onFailure(this@DocumentSession, UnexpectedNavigationException())
-                return
+                return@dispatch
             }
             started = true
         }
 
-        override fun onPageFinished(url: String) {
-            pageFinished.complete(Unit)
+        override fun onPageFinished(url: String) = thread.dispatch {
+            if (!closed) pageFinished.complete(Unit)
         }
 
-        override fun onPageFailed(url: String, error: Throwable) {
+        override fun onPageFailed(url: String, error: Throwable) = thread.dispatch {
             if (!closed) onFailure(this@DocumentSession, error)
         }
     }
 
     fun start(engine: WebEngine) {
-        transport?.bind(::receiveJsCall)
+        transport?.bind { call ->
+            // 固定收到消息时的租约，排队期间换宿主不能把旧调用转交新宿主。
+            val lease = currentLease()
+            thread.dispatch { receiveJsCall(call, lease) }
+        }
         if (closed) return
         engine.loadUrl(request.url, navigationListener)
         if (closed) return
@@ -83,13 +88,12 @@ internal class DocumentSession(
         }
     }
 
-    private fun receiveJsCall(call: JsCall) {
+    private fun receiveJsCall(call: JsCall, lease: HostLease?) {
         if (closed) return
         if (activeCalls >= BridgeProtocol.MAX_CALLS) {
-            call.reply?.invoke(JsReply.Failure(JsErrorCode.BRIDGE_BUSY))
+            reply(call, JsReply.Failure(JsErrorCode.BRIDGE_BUSY))
             return
         }
-        val lease = currentLease()
         activeCalls++
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val result = try {
@@ -99,13 +103,7 @@ internal class DocumentSession(
                 JsReply.Failure(JsErrorCode.CALL_CANCELLED, "宿主已切换或操作取消")
             }
             ensureActive()
-            if (!closed) {
-                try {
-                    call.reply?.invoke(result)
-                } catch (error: Exception) {
-                    onFailure(this@DocumentSession, error)
-                }
-            }
+            if (!closed) reply(call, result)
         }
         call.task = job
         job.invokeOnCompletion {
@@ -113,6 +111,10 @@ internal class DocumentSession(
             call.task = null
         }
         job.start()
+    }
+
+    private fun reply(call: JsCall, result: JsReply) {
+        hybridResult { call.reply?.invoke(result) }.onFailure { onFailure(this, it) }
     }
 
     private suspend fun dispatch(call: JsCall, lease: HostLease?): JsReply {
@@ -127,12 +129,13 @@ internal class DocumentSession(
     }
 
     suspend fun callJs(method: String, payload: JsonElement, key: String? = null): JsReply {
+        if (!BridgeProtocol.validName(method)) return JsReply.Failure(JsErrorCode.INVALID_METHOD)
         val bridge = transport ?: return JsReply.Failure(JsErrorCode.JS_BRIDGE_DISABLED)
         currentCoroutineContext().ensureActive()
         // 先登记再启动，防止旧调用取消时同步重入，或桥同步回包。
         val call = scope.async(start = CoroutineStart.LAZY) {
-            document.awaitReady()
-            bridge.callJs(method, payload)
+            if (!document.awaitReady()) return@async JsReply.Failure(JsErrorCode.NO_DOCUMENT)
+            hybridResult { bridge.callJs(method, payload) }.getOrElse { JsReply.Failure(JsErrorCode.SEND_FAILED) }
         }
         if (key != null) latestCalls.put(key, call)?.cancel()
         return try {
@@ -149,8 +152,8 @@ internal class DocumentSession(
     }
 
     fun emitEvent(name: String, payload: JsonElement): Boolean {
-        if (closed || !ready) return false
-        return transport?.emitEvent(name, payload) ?: false
+        if (closed || !ready || !BridgeProtocol.validName(name)) return false
+        return hybridResult { transport?.emitEvent(name, payload) == true }.getOrDefault(false)
     }
 
     fun close(cause: Throwable) {

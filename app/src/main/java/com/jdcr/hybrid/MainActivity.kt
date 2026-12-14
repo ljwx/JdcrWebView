@@ -83,12 +83,7 @@ class MainActivity : ComponentActivity() {
 
     private fun prepare(enabled: Boolean) {
         waiter?.cancel()
-        try {
-            session.prepare(enabled)
-        } catch (error: Exception) {
-            session.status.value = "预加载失败 · 打开时重试（${error.message}）"
-            return
-        }
+        session.prepare(enabled)
         val prepared = session.prepared ?: return
         waiter = lifecycleScope.launch {
             prepared.awaitEnd()
@@ -100,35 +95,38 @@ class MainActivity : ComponentActivity() {
     /** 只换宿主时保留原文档。显式换页时，新引擎直接加载目标页。 */
     private fun mount(request: PageRequest? = null) {
         val current = session.hybrid?.takeUnless { it.isDestroyed }
-        try {
-            val hybrid = current ?: session.open(request ?: session.editor)
-            lease = hybrid.transfer(target)
-            if (request != null && current != null) {
-                hybrid.load(request)
-                session.status.value = if (request.bridgeEnable) "重新加载编辑器" else "打开普通页"
-            }
+        val hybrid = current ?: session.open(request ?: session.editor)
+        val next = hybrid?.transfer(target)?.getOrNull()
+        if (hybrid == null || next == null) {
+            session.status.value = "打开失败 · 请重试或退出后重新打开"
+            return render()
+        }
+        lease = next
+        if (request != null && current != null) {
+            session.status.value = if (request.bridgeEnable) "重新加载编辑器" else "打开普通页"
+            watch(hybrid.load(request))
+        } else {
             watch(hybrid.document)
-        } catch (error: Exception) {
-            session.status.value = "打开失败 · 请重试（${error.message}）"
         }
         render()
     }
 
     private fun watch(document: Document?) {
         waiter?.cancel()
+        if (document == null) {
+            session.status.value = "文档已失效 · 请重载"
+            return
+        }
         waiter = lifecycleScope.launch {
-            try {
-                checkNotNull(document) { "文档已失效" }.awaitReady()
-                if (!document.request.bridgeEnable) session.status.value = "普通页已加载 · 桥已关闭"
-                document.awaitEnd()
-                if (session.hybrid?.document == null) {
-                    session.status.value = "文档已失效 · 请重载"
-                    render()
-                }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
+            if (!document.awaitReady()) {
                 session.status.value = "加载失败 · 点击重载重试"
+                render()
+                return@launch
+            }
+            if (!document.request.bridgeEnable) session.status.value = "普通页已加载 · 桥已关闭"
+            document.awaitEnd()
+            if (session.hybrid?.document == null) {
+                session.status.value = "文档已失效 · 请重载"
                 render()
             }
         }
