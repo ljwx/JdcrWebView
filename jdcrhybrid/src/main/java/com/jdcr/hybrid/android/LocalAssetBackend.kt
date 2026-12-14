@@ -16,7 +16,15 @@ private const val LEGACY = "file:///android_asset/"
 private val htmlPath = Regex("(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+[.]html")
 
 /** 仅加载随包发布的可信 HTML。旧的 file URL 在进入 WebView 前映射为 HTTPS。 */
-fun localAssetBackend(context: Context, mode: BridgeMode = BridgeMode.AUTO): HybridBackend {
+fun localAssetBackend(context: Context, mode: BridgeMode = BridgeMode.AUTO): HybridBackend =
+    localAssetBackend(context, mode, "")
+
+/** 后缀在引擎创建时应用一次，预加载和领取使用同一份 UA。 */
+fun localAssetBackend(
+    context: Context,
+    mode: BridgeMode = BridgeMode.AUTO,
+    userAgentSuffix: String
+): HybridBackend {
     val loader = WebViewAssetLoader.Builder()
         .addPathHandler(
             "/assets/",
@@ -24,6 +32,7 @@ fun localAssetBackend(context: Context, mode: BridgeMode = BridgeMode.AUTO): Hyb
         )
         .build()
     val engine = SystemWebEngine(context, allowNavigation = { false }) {
+        applyUserAgentSuffix(userAgentSuffix)
         javaScriptEnabled = true
         allowFileAccess = false
         allowContentAccess = false

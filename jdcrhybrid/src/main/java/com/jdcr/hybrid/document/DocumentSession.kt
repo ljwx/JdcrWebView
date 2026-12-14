@@ -14,9 +14,11 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -37,7 +39,20 @@ internal class DocumentSession(
     private var closed = false
     private var ready = false
     private var activeCalls = 0
+    private val latestCalls = mutableMapOf<String, Deferred<JsReply>>()
     private val navigationListener = object : NavigationListener {
+        private var started = false
+
+        override fun onPageStarted(url: String) {
+            if (closed) return
+            // 首次加载允许重定向。桥可能在 onPageFinished 前就已允许业务调用。
+            if (pageFinished.isCompleted || (started && ready)) {
+                onFailure(this@DocumentSession, UnexpectedNavigationException())
+                return
+            }
+            started = true
+        }
+
         override fun onPageFinished(url: String) {
             pageFinished.complete(Unit)
         }
@@ -111,16 +126,24 @@ internal class DocumentSession(
         return lease.duringBinding { hostRouter.dispatch(method, call.payload) }
     }
 
-    suspend fun callJs(method: String, payload: JsonElement): JsReply {
+    suspend fun callJs(method: String, payload: JsonElement, key: String? = null): JsReply {
         val bridge = transport ?: return JsReply.Failure(JsErrorCode.JS_BRIDGE_DISABLED)
-        // 文档结束和调用方取消，任一发生都要终止等待。
-        val call = scope.async {
+        currentCoroutineContext().ensureActive()
+        // 先登记再启动，防止旧调用取消时同步重入，或桥同步回包。
+        val call = scope.async(start = CoroutineStart.LAZY) {
             document.awaitReady()
             bridge.callJs(method, payload)
         }
+        if (key != null) latestCalls.put(key, call)?.cancel()
         return try {
-            call.await()
+            val result = call.await()
+            // 回包完成和调用方恢复之间仍可能发生换页或同 key 替换。
+            if (closed || (key != null && latestCalls[key] !== call)) {
+                throw CancellationException("文档或调用已被替换")
+            }
+            result
         } finally {
+            if (key != null && latestCalls[key] === call) latestCalls.remove(key)
             call.cancel()
         }
     }

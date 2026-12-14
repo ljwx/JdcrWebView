@@ -139,6 +139,17 @@ class JdcrHybrid(
         return session.callJs(method, payload)
     }
 
+    /**
+     * 同一文档、同一 key 只等待最近的一次调用。被替换的调用抛出 CancellationException。
+     * 适合切换内容。取消等待无法撤销已发生的网页操作，不要用于必须完成的保存。
+     */
+    suspend fun callJsLatest(key: String, method: String, payload: JsonElement = JsonNull): JsReply {
+        checkAvailable()
+        require(key.isNotBlank()) { "调用 key 不能为空" }
+        val session = currentDocument ?: return JsReply.Failure(JsErrorCode.NO_DOCUMENT)
+        return session.callJs(method, payload, key)
+    }
+
     internal suspend fun callJs(lease: HostLease, method: String, payload: JsonElement): JsReply {
         checkAvailable()
         check(currentLease === lease) { "宿主已失效" }

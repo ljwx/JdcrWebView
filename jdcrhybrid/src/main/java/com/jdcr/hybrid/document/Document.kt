@@ -4,6 +4,10 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 
+/** 文档已经完成加载或建立通信后，WebView 未经显式 load 再次启动主文档。 */
+class UnexpectedNavigationException internal constructor() :
+    IllegalStateException("检测到新的主文档导航，原文档已失效")
+
 class Document internal constructor(
     val request: PageRequest,
     private val dispatcher: CoroutineDispatcher

@@ -11,11 +11,16 @@ import java.io.ByteArrayInputStream
 import java.net.URI
 
 /** 仅用于由接入方完全控制的专用 HTTPS 来源。禁止跨来源资源、页面内跳转和降级。 */
-fun httpsPageBackend(context: Context, pageUrl: String): HybridBackend {
+fun httpsPageBackend(context: Context, pageUrl: String): HybridBackend =
+    httpsPageBackend(context, pageUrl, "")
+
+/** 与默认 HTTPS 后端使用相同的页面和来源限制。 */
+fun httpsPageBackend(context: Context, pageUrl: String, userAgentSuffix: String): HybridBackend {
     val page = URI(pageUrl)
     require(page.host != null && page.rawFragment == null && page.rawPath.isNotEmpty())
     val origin = TrustedOrigin("${page.scheme}://${page.rawAuthority}")
     val engine = SystemWebEngine(context, allowNavigation = { false }) {
+        applyUserAgentSuffix(userAgentSuffix)
         javaScriptEnabled = true
         allowFileAccess = false
         allowContentAccess = false

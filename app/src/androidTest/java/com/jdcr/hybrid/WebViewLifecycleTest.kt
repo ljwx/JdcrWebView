@@ -15,6 +15,7 @@ import com.jdcr.hybrid.android.host.AndroidHost
 import com.jdcr.hybrid.android.localAssetBackend
 import com.jdcr.hybrid.bridge.JsReply
 import com.jdcr.hybrid.document.PageRequest
+import com.jdcr.hybrid.document.UnexpectedNavigationException
 import com.jdcr.hybrid.preload.PreloadManager
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -23,7 +24,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -67,6 +70,44 @@ class WebViewLifecycleTest {
         val result = CompletableDeferred<String>()
         evaluateJavascript(script) { result.complete(it) }
         return result.await()
+    }
+
+    @Test
+    fun sameUrlReloadAfterAcquireEndsDocumentAndAllowsExplicitRetry() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        withContext(Dispatchers.Main.immediate) {
+            lateinit var view: WebView
+            val suffix = "HybridTest/1 Editor/2"
+            val factory = AndroidHybridFactory(context, createBackend = {
+                val backend = localAssetBackend(it, userAgentSuffix = suffix)
+                view = (backend.engine as SystemWebEngine).view
+                backend
+            })
+            val request = PageRequest("file:///android_asset/plain.html")
+            val pool = PreloadManager(factory)
+            try {
+                withTimeout(15_000) {
+                    val page = checkNotNull(pool.preload("plain", request))
+                    page.awaitReady()
+                    val ua = view.settings.userAgentString
+                    assertTrue(ua.endsWith(" $suffix"))
+                    val hybrid = pool.acquire("plain", request)
+                    try {
+                        assertSame(page, hybrid.document)
+                        assertEquals(ua, view.settings.userAgentString)
+                        view.reload()
+                        assertTrue(page.awaitEnd() is UnexpectedNavigationException)
+                        assertNull(hybrid.document)
+                        hybrid.load(request).awaitReady()
+                        assertEquals(ua, view.settings.userAgentString)
+                    } finally {
+                        hybrid.destroy()
+                    }
+                }
+            } finally {
+                pool.close()
+            }
+        }
     }
 
     @Test

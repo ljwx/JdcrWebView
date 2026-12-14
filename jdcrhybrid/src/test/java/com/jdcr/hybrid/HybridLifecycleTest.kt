@@ -6,6 +6,7 @@ import com.jdcr.hybrid.bridge.JsTransport
 import com.jdcr.hybrid.core.HybridBackend
 import com.jdcr.hybrid.core.HybridFactory
 import com.jdcr.hybrid.document.PageRequest
+import com.jdcr.hybrid.document.UnexpectedNavigationException
 import com.jdcr.hybrid.engine.NavigationListener
 import com.jdcr.hybrid.engine.WebEngine
 import com.jdcr.hybrid.host.HostLease
@@ -61,6 +62,105 @@ class HybridLifecycleTest {
         assertNull(withTimeoutOrNull(20) { second.awaitReady() })
         engine.listener.onPageFinished("local")
         second.awaitReady()
+    }
+
+    @Test
+    fun unexpectedReloadAfterFinishEndsOnlyTheDocument() = verify {
+        val hybrid = create()
+        val page = hybrid.load(plain)
+        val old = engine.listener
+        old.onPageStarted("local")
+        old.onPageFinished("local")
+        page.awaitReady()
+        old.onPageStarted("local")
+        assertNull(hybrid.document)
+        assertFalse(hybrid.isDestroyed)
+        assertTrue(page.awaitEnd() is UnexpectedNavigationException)
+
+        val retry = hybrid.load(plain)
+        old.onPageStarted("local")
+        old.onPageFinished("local")
+        engine.listener.onPageStarted("local")
+        engine.listener.onPageFinished("local")
+        retry.awaitReady()
+        assertSame(retry, hybrid.document)
+    }
+
+    @Test
+    fun reloadAfterHandshakeBeforeFinishCancelsPendingCalls() = verify {
+        val hybrid = create()
+        val page = hybrid.load(editor)
+        engine.listener.onPageStarted("local")
+        bridge.ready.complete(Unit)
+        page.awaitReady()
+        val call = async { hybrid.callJs("load") }
+        bridge.called.await()
+        engine.listener.onPageStarted("local")
+        assertNull(hybrid.document)
+        bridge.reply.complete(JsReply.Success())
+        call.join()
+        assertTrue(call.isCancelled)
+        assertEquals(1, bridge.closeCount)
+    }
+
+    @Test
+    fun preloadCannotBeClaimedAfterUnexpectedNavigation() = verify {
+        val old = pool.preload("editor", editor)
+        val first = engine
+        first.listener.onPageStarted("local")
+        first.listener.onPageFinished("local")
+        first.listener.onPageStarted("local")
+        val replacement = pool.acquire("editor", editor)
+        assertNotSame(old, replacement.document)
+        assertEquals(1, first.destroyCount)
+    }
+
+    @Test
+    fun redirectsBeforeReadyAndDuplicateFinishKeepTheDocument() = verify {
+        val hybrid = create()
+        val page = hybrid.load(plain)
+        engine.listener.onPageStarted("local")
+        engine.listener.onPageStarted("redirect")
+        engine.listener.onPageFinished("redirect")
+        engine.listener.onPageFinished("redirect")
+        page.awaitReady()
+        assertSame(page, hybrid.document)
+    }
+
+    @Test
+    fun latestCallReplacesOnlyItsOwnKey() = verify {
+        val hybrid = create()
+        hybrid.load(editor)
+        bridge.ready.complete(Unit)
+        val old = async { hybrid.callJsLatest("editor", "load") }
+        bridge.called.await()
+        val save = async { hybrid.callJs("save") }
+        val preview = async { hybrid.callJsLatest("preview", "load") }
+        val next = async { hybrid.callJsLatest("editor", "load") }
+        old.join()
+        assertTrue(old.isCancelled)
+        val reply = JsReply.Success(JsonPrimitive("ok"))
+        bridge.reply.complete(reply)
+        assertEquals(reply, next.await())
+        assertEquals(reply, preview.await())
+        assertEquals(reply, save.await())
+        assertEquals(reply, hybrid.callJsLatest("editor", "load"))
+    }
+
+    @Test
+    fun supersededCallWaitingForHandshakeNeverReachesBridge() = verify {
+        val hybrid = create()
+        hybrid.load(editor)
+        val old = async { hybrid.callJsLatest("editor", "old") }
+        val next = async { hybrid.callJsLatest("editor", "next") }
+        old.join()
+        assertTrue(old.isCancelled)
+        bridge.ready.complete(Unit)
+        bridge.called.await()
+        assertEquals(listOf("next"), bridge.methods)
+        hybrid.load(editor)
+        next.join()
+        assertTrue(next.isCancelled)
     }
 
     @Test
@@ -591,6 +691,7 @@ class HybridLifecycleTest {
     private class Bridge(private val failBind: Boolean) : JsTransport {
         val ready = CompletableDeferred<Unit>()
         val called = CompletableDeferred<Unit>()
+        val methods = mutableListOf<String>()
         val reply = CompletableDeferred<JsReply>()
         var closeCount = 0
         lateinit var receive: (JsCall) -> Unit
@@ -607,6 +708,7 @@ class HybridLifecycleTest {
 
         override suspend fun awaitBridgeReady() = ready.await()
         override suspend fun callJs(method: String, payload: JsonElement): JsReply {
+            methods.add(method)
             called.complete(Unit)
             return reply.await()
         }

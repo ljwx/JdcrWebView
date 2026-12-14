@@ -31,6 +31,7 @@ class SystemWebEngine(
     private var navigationListener: NavigationListener? = null
     private var invalidatedListener: (() -> Unit)? = null
     private var startedUrl: String? = null
+    private var navigationFinished = false
 
     init {
         checkMainThread()
@@ -113,6 +114,7 @@ class SystemWebEngine(
     private fun clearNavigation() {
         navigationListener = null
         startedUrl = null
+        navigationFinished = false
     }
 
     private fun checkAvailable() {
@@ -123,8 +125,9 @@ class SystemWebEngine(
 
     private fun finishNavigation(url: String) {
         val listener = navigationListener ?: return
-        if (startedUrl != url) return
-        clearNavigation()
+        if (navigationFinished || startedUrl != url) return
+        // 保留开始事件的监听，直到 stopLoading 或显式换页。重载可能使用完全相同的 URL。
+        navigationFinished = true
         listener.onPageFinished(url)
     }
 
@@ -133,7 +136,7 @@ class SystemWebEngine(
         error: Throwable
     ) {
         val listener = navigationListener ?: return
-        if (startedUrl != null && startedUrl != url) return
+        if (navigationFinished || (startedUrl != null && startedUrl != url)) return
         clearNavigation()
         listener.onPageFailed(url, error)
     }
