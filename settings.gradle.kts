@@ -1,30 +1,45 @@
 pluginManagement {
     repositories {
+        maven("https://maven.aliyun.com/repository/google") {
+            name = "AliyunGoogle"
+            mavenContent {
+                includeGroupAndSubgroups("androidx")
+                includeGroupAndSubgroups("com.android")
+                includeGroupAndSubgroups("com.google")
+            }
+        }
         google {
-            content {
-                includeGroupByRegex("com\\.android.*")
-                includeGroupByRegex("com\\.google.*")
-                includeGroupByRegex("androidx.*")
+            mavenContent {
+                includeGroupAndSubgroups("androidx")
+                includeGroupAndSubgroups("com.android")
+                includeGroupAndSubgroups("com.google")
             }
         }
         mavenCentral()
         gradlePluginPortal()
     }
 }
+
 dependencyResolutionManagement {
-    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
-        google()
-        mavenCentral()
-        maven { url = uri("https://jitpack.io") }
-    }
-    versionCatalogs {
-        create("jdcr") {
-            from("com.github.ljwx:JdcrDependencies:1.1.17")
+        maven("https://maven.aliyun.com/repository/google") {
+            name = "AliyunGoogle"
+            mavenContent {
+                includeGroupAndSubgroups("androidx")
+                includeGroupAndSubgroups("com.android")
+                includeGroupAndSubgroups("com.google")
+            }
         }
+        google {
+            mavenContent {
+                includeGroupAndSubgroups("androidx")
+                includeGroupAndSubgroups("com.android")
+                includeGroupAndSubgroups("com.google")
+            }
+        }
+        mavenCentral()
     }
 }
 
 rootProject.name = "JdcrWebView"
-include(":app")
-include(":jdcrhybrid")
+include(":app", ":jdcrhybrid", ":hybrid-compose")

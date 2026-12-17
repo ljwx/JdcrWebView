@@ -45,47 +45,63 @@
         android:textColor="#136654"
         android:textSize="14sp" />
 
-    <LinearLayout
+    <ScrollView
         android:id="@+id/welcome"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:gravity="center_vertical"
-        android:orientation="vertical"
-        android:padding="28dp">
+        android:fillViewport="true">
 
-        <TextView
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="先加载，再见面"
-            android:textSize="28sp"
-            android:textStyle="bold"
-            android:textColor="#162F51" />
+            android:gravity="center_vertical"
+            android:orientation="vertical"
+            android:padding="28dp">
 
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginVertical="16dp"
-            android:text="等顶部收到就绪通知再打开，或现在接手正在加载的页面。\n\n结束本轮后关闭预加载，再试一次。编辑器会模拟 2.4 到 6 秒的启动过程。"
-            android:textSize="16sp"
-            android:lineSpacingExtra="5dp"
-            android:textColor="#40536F" />
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="先加载，再见面"
+                android:textSize="28sp"
+                android:textStyle="bold"
+                android:textColor="#162F51" />
 
-        <Button
-            android:id="@+id/channel"
-            android:layout_width="match_parent"
-            android:layout_height="50dp"
-            android:textAllCaps="false"
-            android:backgroundTint="#D9E9FB"
-            android:textColor="#163E62" />
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginVertical="16dp"
+                android:text="等顶部收到就绪通知再打开，或现在接手正在加载的页面。\n\n结束本轮后关闭预加载，再试一次。编辑器会模拟 2.4 到 6 秒的启动过程。"
+                android:textSize="16sp"
+                android:lineSpacingExtra="5dp"
+                android:textColor="#40536F" />
 
-        <Button
-            android:id="@+id/start_load"
-            android:layout_width="match_parent"
-            android:layout_height="56dp"
-            android:text="打开编辑器"
-            android:textColor="#FFFFFF"
-            android:backgroundTint="#2257AF" />
-    </LinearLayout>
+            <Button
+                android:id="@+id/channel"
+                android:layout_width="match_parent"
+                android:layout_height="50dp"
+                android:textAllCaps="false"
+                android:backgroundTint="#D9E9FB"
+                android:textColor="#163E62" />
+
+            <Button
+                android:id="@+id/start_load"
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:text="打开编辑器"
+                android:textColor="#FFFFFF"
+                android:backgroundTint="#2257AF" />
+
+            <Button
+                android:id="@+id/compose_editor"
+                style="?android:attr/borderlessButtonStyle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:minHeight="48dp"
+                android:text="在 Compose 中体验草稿保留"
+                android:textAllCaps="false"
+                android:textColor="#2257AF" />
+        </LinearLayout>
+    </ScrollView>
 
     <LinearLayout
         android:id="@+id/actions"

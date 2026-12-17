@@ -2,7 +2,7 @@ const {test} = require("node:test");
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
 const fs = require("node:fs");
-const source = fs.readFileSync(require.resolve("../../main/assets/jdcr-hybrid.js"), "utf8");
+const source = fs.readFileSync(require.resolve("../../androidMain/assets/jdcr-hybrid.js"), "utf8");
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 function fixture(mode, autoReady = true) {
@@ -15,7 +15,13 @@ function fixture(mode, autoReady = true) {
       if (autoReady && message.type === "hello") frame({type: "ready"});
     }
   };
-  const window = {addEventListener() {}, removeEventListener() {}};
+  const listeners = new Map();
+  const window = {
+    addEventListener: (event, fn) => listeners.set(event, fn),
+    removeEventListener: (event, fn) => {
+      if (listeners.get(event) === fn) listeners.delete(event);
+    }
+  };
   window.top = window;
   if (mode === "JSInterface") {
     window.JdcrInterface = {...endpoint, sessionId: () => "s"};
@@ -23,7 +29,7 @@ function fixture(mode, autoReady = true) {
     window.JdcrNative = endpoint;
   }
   vm.runInNewContext(source, {window, setTimeout, clearTimeout, AbortController, console});
-  return {api: window.JdcrHybrid, sent, frame};
+  return {api: window.JdcrHybrid, sent, frame, hide: () => listeners.get("pagehide")?.()};
 }
 
 for (const mode of ["JSInterface", "WebMessage"]) {
@@ -43,6 +49,41 @@ for (const mode of ["JSInterface", "WebMessage"]) {
     await api.notify("editor.ready");
     assert.equal(sent.at(-1).type, "notify");
     api.close();
+  });
+
+  test(mode + " explicit close releases both directions once", async () => {
+    const {api, sent, frame, hide} = fixture(mode);
+    const request = api.callNative("slow");
+    await tick();
+    let finish, signal;
+    api.register("slow", (_, token) => {
+      signal = token;
+      return new Promise(resolve => { finish = resolve; });
+    });
+    frame({type: "call", method: "slow", id: "native-1"});
+    api.close();
+    api.close();
+    hide();
+    await assert.rejects(request, {code: "BRIDGE_CLOSED"});
+    assert.equal(signal.aborted, true);
+    finish("late");
+    await tick();
+    assert.deepEqual(sent.slice(2), [
+      {v: 1, session: "s", type: "close"},
+      {v: 1, session: "s", type: "cancel", id: "1"},
+      {v: 1, session: "s", type: "result", id: "native-1", error: "BRIDGE_CLOSED"}
+    ]);
+  });
+
+  test(mode + " pagehide leaves navigation decisions to the native document", async () => {
+    const {api, sent, frame, hide} = fixture(mode);
+    const request = api.callNative("slow");
+    await tick();
+    api.register("slow", () => new Promise(() => {}));
+    frame({type: "call", method: "slow", id: "native-1"});
+    hide();
+    await assert.rejects(request, {code: "BRIDGE_CLOSED"});
+    assert.deepEqual(sent.map(m => m.type), ["hello", "call", "cancel"]);
   });
 
   test(mode + " cancels both ways and drops late completions", async () => {

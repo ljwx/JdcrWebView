@@ -60,6 +60,9 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             session.status.collect { findViewById<TextView>(R.id.status).text = it }
         }
+        onClick(R.id.compose_editor) {
+            startActivity(Intent(this, ComposeEditorActivity::class.java))
+        }
         onClick(R.id.start_load) { mount() }
         onClick(R.id.reset) {
             waiter?.cancel()
