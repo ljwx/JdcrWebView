@@ -16,7 +16,7 @@ class AttachmentTest {
         assertFailsWith<CancellationException> { createHybrid { throw CancellationException() } }
     }
 
-    @Test fun failedObserverReleasesBeforeNotifyingAndCanRetry() {
+    @Test fun cancelledAndFailedObserversReleaseBeforeRetry() {
         var releases = 0
         val host = object : HybridHost {
             override fun prepare(engine: WebEngine) = this
@@ -32,17 +32,23 @@ class AttachmentTest {
         }
         val hybrid = JdcrHybrid(HybridBackend(engine))
         try {
+            val cancel = CancellationException("host removed")
+            assertSame(cancel, assertFailsWith<CancellationException> {
+                notifyAttachment(hybrid.attach(host), { throw cancel }) { fail("取消不能走错误回调") }
+            })
+            assertEquals(1, releases)
+
             var callbacks = 0
             assertNull(notifyAttachment(hybrid.attach(host), { error("attach") }) {
                 assertEquals("attach", it.message)
-                assertEquals(1, releases)
+                assertEquals(2, releases)
                 callbacks++
                 error("diagnostics")
             })
             assertEquals(1, callbacks)
             val lease = notifyAttachment(hybrid.attach(host), {}, { fail(it.message) })
             assertNotNull(lease).release()
-            assertEquals(2, releases)
+            assertEquals(3, releases)
         } finally {
             hybrid.destroy()
         }
