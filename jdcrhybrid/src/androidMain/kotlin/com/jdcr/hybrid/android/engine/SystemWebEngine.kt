@@ -29,10 +29,8 @@ class SystemWebEngine(
     private var destroyed = false
     private var rendererGone = false
     private var active = true
-    private var navigationListener: NavigationListener? = null
+    private val navigation = MainFrameNavigation()
     private var invalidatedListener: (() -> Unit)? = null
-    private var startedUrl: String? = null
-    private var navigationFinished = false
 
     init {
         checkMainThread()
@@ -67,18 +65,18 @@ class SystemWebEngine(
         checkAvailable()
         require(url.isNotBlank()) { "加载地址不能为空" }
         stopLoading()
-        navigationListener = listener
+        navigation.begin(listener)
         try {
             view.loadUrl(resolveUrl(url))
         } catch (error: Exception) {
-            clearNavigation()
+            navigation.clear()
             throw error
         }
     }
 
     override fun stopLoading() {
         checkMainThread()
-        clearNavigation()
+        navigation.clear()
         if (destroyed || rendererGone) return
         view.stopLoading()
     }
@@ -106,7 +104,7 @@ class SystemWebEngine(
         checkMainThread()
         if (destroyed) return
         destroyed = true
-        clearNavigation()
+        navigation.clear()
         invalidatedListener = null
         val parent = view.parent as? ViewGroup
         parent?.removeView(view)
@@ -118,34 +116,10 @@ class SystemWebEngine(
         view.destroy()
     }
 
-    private fun clearNavigation() {
-        navigationListener = null
-        startedUrl = null
-        navigationFinished = false
-    }
-
     private fun checkAvailable() {
         checkMainThread()
         check(!destroyed) { "WebEngine已销毁" }
         check(!rendererGone) { "WebView 渲染进程已失效" }
-    }
-
-    private fun finishNavigation(url: String) {
-        val listener = navigationListener ?: return
-        if (navigationFinished || startedUrl != url) return
-        // 保留开始事件的监听，直到 stopLoading 或显式换页。重载可能使用完全相同的 URL。
-        navigationFinished = true
-        listener.onPageFinished(url)
-    }
-
-    private fun failNavigation(
-        url: String,
-        error: Throwable
-    ) {
-        val listener = navigationListener ?: return
-        if (navigationFinished || (startedUrl != null && startedUrl != url)) return
-        clearNavigation()
-        listener.onPageFailed(url, error)
     }
 
     private fun checkMainThread() {
@@ -173,16 +147,14 @@ class SystemWebEngine(
                 invalidatedListener?.invoke()
                 return
             }
-            val listener = navigationListener ?: return
-            startedUrl = url
-            listener.onPageStarted(url)
+            navigation.start(url)
         }
 
         override fun onPageFinished(
             view: WebView,
             url: String
         ) {
-            finishNavigation(url)
+            navigation.finish(url)
         }
 
         override fun onReceivedError(
@@ -191,7 +163,7 @@ class SystemWebEngine(
             error: WebResourceError
         ) {
             if (!request.isForMainFrame) return
-            failNavigation(
+            navigation.fail(
                 url = request.url.toString(),
                 error = IllegalStateException("WebView 加载失败，${error.errorCode}，${error.description}")
             )
@@ -203,7 +175,7 @@ class SystemWebEngine(
             errorResponse: WebResourceResponse
         ) {
             if (!request.isForMainFrame) return
-            failNavigation(
+            navigation.fail(
                 url = request.url.toString(),
                 error = IllegalStateException("HTTP 请求失败，${errorResponse.statusCode}")
             )
@@ -216,7 +188,7 @@ class SystemWebEngine(
         ): Boolean {
             if (destroyed || rendererGone) return true
             rendererGone = true
-            clearNavigation()
+            navigation.clear()
             val listener = invalidatedListener
             invalidatedListener = null
             try {
